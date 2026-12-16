@@ -9,6 +9,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/lib/mcpcube_crypto.php';
 require_once __DIR__ . '/lib/mcpcube_mcp_protocol.php';
 require_once __DIR__ . '/lib/mcpcube_auth_context.php';
+require_once __DIR__ . '/lib/mcpcube_session.php';
 require_once __DIR__ . '/lib/mcpcube_device_flow.php';
 require_once __DIR__ . '/lib/mcpcube_oauth.php';
 require_once __DIR__ . '/lib/mcpcube_sandbox.php';
@@ -16,29 +17,9 @@ require_once __DIR__ . '/lib/mcpcube_api_mail.php';
 require_once __DIR__ . '/lib/mcpcube_api_contacts.php';
 require_once __DIR__ . '/lib/mcpcube_api_identities.php';
 
-/**
- * MCPcube: a Model Context Protocol server, implemented as a Roundcube
- * plugin, that lets an authorized AI agent read/send/delete mail, manage
- * contacts, and manage identities on the user's behalf.
- *
- * Architecture in one paragraph: an agent pairs via the RFC 8628 Device
- * Authorization Grant (see lib/mcpcube_device_flow.php) to get a 30-day
- * bearer token, tied server-side to an AES-256-GCM-encrypted copy of the
- * user's IMAP password (see lib/mcpcube_crypto.php and
- * lib/mcpcube_auth_context.php). Every MCP call re-authenticates from that
- * token, stateless, via rcmail::login(). The MCP surface itself is a single
- * "code mode" tool, execute_script (see lib/mcpcube_sandbox.php): instead of
- * exposing dozens of granular tools, the agent writes a short sandboxed
- * PHP-subset script that calls $mail/$contacts/$identities (see
- * lib/mcpcube_api_*.php), so multi-step tasks take one round trip instead of
- * many. Every scope check and the two-step delete-confirmation-token pattern
- * (lib/mcpcube_mcp_protocol.php's mcpcube_confirmation) live inside those API
- * facades, not the protocol layer, since they must apply identically however
- * a script chooses to call them.
- */
 class mcpcube extends rcube_plugin
 {
-    public $task = 'login|settings';
+    public $task = 'login|settings|mail|oauth|mcp';
 
     private const MCP_ACTION = 'plugin.mcpcube';
     private const PAIR_ACTION = 'plugin.mcpcube-pair';
@@ -67,6 +48,8 @@ class mcpcube extends rcube_plugin
         // authenticated machine endpoints from startup so they are actually
         // reachable without weakening the settings/login wall.
         $this->add_hook('startup', [$this, 'startup']);
+        $this->add_hook('authenticate', [mcpcube_session::class, 'rememberPair']);
+        $this->add_hook('ready', [mcpcube_session::class, 'resumePair']);
 
         // Human-facing pages, reachable under task=settings so Roundcube's
         // normal auth wall requires a real login first.
@@ -80,6 +63,17 @@ class mcpcube extends rcube_plugin
     /** @param array<string, mixed> $args @return array<string, mixed> */
     public function startup(array $args): array
     {
+        $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+        match ($path) {
+            '/mcp' => $this->mcpEndpoint(),
+            '/oauth/authorize' => $this->oauthAuthorize(),
+            '/oauth/register' => $this->oauthRegister(),
+            '/oauth/token' => $this->oauthToken(),
+            mcpcube_oauth::PRM_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata(true)),
+            mcpcube_oauth::AS_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata()),
+            default => null,
+        };
+
         if (($args['task'] ?? '') !== 'login') {
             return $args;
         }
@@ -89,7 +83,7 @@ class mcpcube extends rcube_plugin
             self::OAUTH_TOKEN_ACTION => $this->oauthToken(),
             self::OAUTH_REGISTER_ACTION => $this->oauthRegister(),
             self::OAUTH_AUTHORIZE_ACTION => $this->oauthAuthorize(),
-            default => $this->wellKnownDispatch(),
+            default => null,
         };
 
         return $args;
@@ -99,15 +93,9 @@ class mcpcube extends rcube_plugin
     public function oauthRegister(): void { mcpcube_oauth::register(); }
     public function oauthAuthorize(): void { mcpcube_oauth::authorize(); }
 
-    private function wellKnownDispatch(): void
-    {
-        $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
-        if ($path === mcpcube_oauth::PRM_PATH) mcpcube_oauth::json(mcpcube_oauth::metadata(true));
-        if ($path === mcpcube_oauth::AS_PATH) mcpcube_oauth::json(mcpcube_oauth::metadata());
-    }
-
     public function pair(): void
     {
+        mcpcube_session::requireVerified();
         (new mcpcube_device_flow())->consent();
     }
 
@@ -344,6 +332,7 @@ class mcpcube extends rcube_plugin
 
     public function agentsSettings(): void
     {
+        mcpcube_session::requireVerified();
         $rcmail = rcmail::get_instance();
         $this->register_output_handler('plugin.body', [$this, 'agentsSettingsBody']);
         $rcmail->output->set_pagetitle('MCPcube Agents');
@@ -365,7 +354,7 @@ class mcpcube extends rcube_plugin
         while (is_array($agent = $db->fetch_assoc($result))) {
             $status = $agent['revoked'] !== null
                 ? 'Revoked'
-                : (strtotime((string) $agent['expires']) < time() ? 'Expired' : 'Active');
+                : (strtotime($agent['expires'] . ' UTC') <= time() ? 'Expired' : 'Active');
 
             $revokeButton = $agent['revoked'] !== null ? '' : html::tag('form', [
                 'method' => 'post',
@@ -412,9 +401,10 @@ class mcpcube extends rcube_plugin
 
     public function revokeAgent(): void
     {
+        mcpcube_session::requireVerified();
         $rcmail = rcmail::get_instance();
 
-        if (!$rcmail->check_request(rcube_utils::INPUT_POST)) {
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$rcmail->check_request(rcube_utils::INPUT_POST)) {
             $rcmail->output->show_message('This request could not be verified.', 'error');
             $this->agentsSettings();
             return;

@@ -10,24 +10,14 @@
             "homepage": "https://alghul.com"
         }
     ],
-    "repositories": [
-        {
-            "type": "vcs",
-            "url": "https://github.com/imrasalghul/oidc-cube.git"
-        }
-    ],
     "require": {
         "php": ">=8.2",
         "ext-openssl": "*",
-        "imrasalghul/oidc-cube": "dev-master",
         "ext-json": "*",
-        "nikic/php-parser": "^4.18"
+        "nikic/php-parser": "^4.18",
+        "ext-mbstring": "*"
     },
     "require-dev": {
         "phpunit/phpunit": "^10.5 || ^11.0"
-    },
-    "suggest": {
-        "ext-mbstring": "Required by Roundcube",
-        "radialapps/roundcube-oidc": "Required at runtime for the OIDC/Auth0 login integration"
     }
 }

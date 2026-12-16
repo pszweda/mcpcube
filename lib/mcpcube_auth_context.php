@@ -11,20 +11,6 @@ final class mcpcube_auth_error extends RuntimeException
     }
 }
 
-/**
- * Resolves an incoming `Authorization: Bearer <token>` header to an
- * authenticated, per-request Roundcube user/IMAP context.
- *
- * Every MCP tool call re-authenticates from scratch: there is no server-side
- * session kept between calls (see mcpcube_mcp_server's doc comment for why).
- * The stored, AES-256-GCM-encrypted IMAP password is decrypted here and
- * handed straight to Roundcube's own `rcmail::login()`, the exact same entry
- * point Roundcube's normal login form POST uses - so storage init, SMTP
- * config, plugin `login_after` hooks, and login logging all behave exactly
- * as they would for an interactive login. The cost is one IMAP login per API
- * call; a future version could cache a short-lived authenticated connection
- * per bearer token to avoid that, but v1 favors correctness/simplicity.
- */
 final class mcpcube_auth_context
 {
     private bool $closed = false;
@@ -40,6 +26,16 @@ final class mcpcube_auth_context
         private readonly array $scopes,
         private readonly array $originalSession,
     ) {
+    }
+
+    public static function imapEndpoint(): string
+    {
+        $host = rcmail::get_instance()->config->get('imap_host');
+        if (!is_string($host) || $host === '' || str_contains($host, '%')) {
+            throw new mcpcube_auth_error('server_error', 'A single IMAP host is required.', 500);
+        }
+
+        return $host;
     }
 
     public static function from_bearer_token(string $token): self
@@ -75,8 +71,8 @@ final class mcpcube_auth_context
             throw new mcpcube_auth_error('invalid_token', 'This agent has been revoked by the user.');
         }
 
-        if (strtotime((string) $row['expires']) < time()) {
-            throw new mcpcube_auth_error('invalid_token', 'This agent\'s 30-day authorization has expired. Ask the user for a new login link.');
+        if (strtotime($row['expires'] . ' UTC') <= time()) {
+            throw new mcpcube_auth_error('invalid_token', 'This agent\'s authorization has expired. Ask the user for a new login link.');
         }
 
         $password = mcpcube_crypto::decrypt_secret(
@@ -89,10 +85,22 @@ final class mcpcube_auth_context
             throw new mcpcube_auth_error('server_error', 'The stored mailbox credential could not be decrypted. Ask the user to re-pair this agent.', 500);
         }
 
-        $host = is_string($row['imap_host']) && $row['imap_host'] !== '' ? $row['imap_host'] : null;
+        $host = self::imapEndpoint();
+        if ($row['imap_host'] !== $host) {
+            throw new mcpcube_auth_error('invalid_token', 'The mailbox server changed. Pair the agent again.');
+        }
+
+        if (!empty($_SESSION['user_id'])) {
+            throw new mcpcube_auth_error('invalid_request', 'Use a separate MCP client session.', 400);
+        }
 
         $originalSession = $_SESSION;
-        if (!$rcmail->login((string) $row['username'], $password, $host)) {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_abort();
+        }
+        $_SESSION = [];
+        if (!$rcmail->login((string) $row['username'], $password, $host)
+            || (int) $rcmail->user->ID !== (int) $row['user_id']) {
             $_SESSION = $originalSession;
             // Deliberately not auto-revoking here: a transient IMAP outage
             // should not permanently kill a valid pairing. If the stored
@@ -100,6 +108,11 @@ final class mcpcube_auth_context
             // Roundcube), every call will fail the same way until the user
             // revokes and re-pairs from Settings > MCPcube Agents.
             throw new mcpcube_auth_error('imap_auth_failed', 'The stored mailbox credential was rejected by the mail server. Ask the user to revoke and re-pair this agent from Settings.', 502);
+        }
+
+        if (!mcpcube_session::factorEnabled()) {
+            $_SESSION = $originalSession;
+            throw new mcpcube_auth_error('invalid_token', 'Two-factor authentication is required for MCP access.');
         }
 
         self::touch_last_used($db, (int) $row['id']);

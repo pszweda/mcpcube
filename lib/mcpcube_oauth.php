@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-/** OAuth metadata, PKCE authorization-code, refresh-token, and registration support. */
 final class mcpcube_oauth
 {
     public const PRM_PATH = '/.well-known/oauth-protected-resource';
@@ -70,9 +69,14 @@ final class mcpcube_oauth
         $redirect = (string) ($_GET['redirect_uri'] ?? '');
         $state = (string) ($_GET['state'] ?? '');
         $challenge = (string) ($_GET['code_challenge'] ?? '');
-        if ((string) ($_GET['response_type'] ?? '') !== 'code' || ($_GET['code_challenge_method'] ?? '') !== 'S256'
-            || $challenge === '' || !self::valid_redirect($redirect) || !in_array($redirect, $client['redirects'], true)
-        ) self::redirect_error($redirect, $state, 'invalid_request');
+        if (!self::valid_redirect($redirect) || !in_array($redirect, $client['redirects'], true)) {
+            self::json(['error' => 'invalid_request'], 400);
+        }
+        if (($_GET['response_type'] ?? '') !== 'code' || ($_GET['code_challenge_method'] ?? '') !== 'S256'
+            || !preg_match('/^[A-Za-z0-9_-]{43}$/D', $challenge)
+        ) {
+            self::redirect_error($redirect, $state, 'invalid_request');
+        }
 
         $requested = preg_split('/\s+/', trim((string) ($_GET['scope'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $available = (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []);
@@ -103,9 +107,13 @@ final class mcpcube_oauth
         $table = $db->table_name('mcpcube_oauth_codes', true);
         if ($grant === 'authorization_code') {
             $code = (string) ($input['code'] ?? '');
+            $verifier = $input['code_verifier'] ?? null;
+            if (!is_string($verifier) || !preg_match('/^[A-Za-z0-9._~-]{43,128}$/D', $verifier)) {
+                self::json(['error' => 'invalid_grant'], 400);
+            }
             $row = self::code_row($db, $table, $code);
             if (!$row || (string) $row['client_id'] !== (string) ($input['client_id'] ?? '') || !hash_equals((string) $row['redirect_uri'], (string) ($input['redirect_uri'] ?? ''))
-                || !hash_equals((string) $row['code_challenge'], self::challenge((string) ($input['code_verifier'] ?? '')))) self::json(['error' => 'invalid_grant'], 400);
+                || !hash_equals((string) $row['code_challenge'], self::challenge($verifier))) self::json(['error' => 'invalid_grant'], 400);
             $db->query("UPDATE {$table} SET `used` = 1 WHERE `id` = ? AND `used` = 0", $row['id']);
             if ($db->affected_rows() !== 1) self::json(['error' => 'invalid_grant'], 400);
             $access = mcpcube_crypto::decrypt_secret((string) $row['access_ciphertext'], 'oauth-access:' . $row['request_id'], mcpcube_crypto::config_key());
@@ -142,12 +150,12 @@ final class mcpcube_oauth
     {
         $p = parse_url($uri); return is_array($p) && in_array(strtolower((string) ($p['scheme'] ?? '')), ['https', 'http'], true)
             && (($p['scheme'] === 'http' && in_array(strtolower((string) ($p['host'] ?? '')), ['localhost', '127.0.0.1', '[::1]'], true)) || strtolower((string) ($p['scheme'] ?? '')) === 'https')
-            && !isset($p['fragment']);
+            && !empty($p['host']) && !isset($p['user']) && !isset($p['pass']) && !isset($p['fragment']);
     }
 
     private static function redirect_error(string $redirect, string $state, string $error): never
     {
         if (!self::valid_redirect($redirect)) self::json(['error' => $error], 400);
-        header('Location: ' . $redirect . '?' . http_build_query(['error' => $error, 'state' => $state])); exit;
+        header('Location: ' . $redirect . (str_contains($redirect, '?') ? '&' : '?') . http_build_query(['error' => $error, 'state' => $state])); exit;
     }
 }

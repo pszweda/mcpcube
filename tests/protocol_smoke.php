@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require '/var/www/roundcube-1.7.3/program/include/iniset.php';
+require (getenv('ROUNDCUBE_ROOT') ?: dirname(__DIR__, 3)) . '/program/include/iniset.php';
 require dirname(__DIR__) . '/lib/mcpcube_crypto.php';
 require dirname(__DIR__) . '/lib/mcpcube_auth_context.php';
 require dirname(__DIR__) . '/lib/mcpcube_mcp_protocol.php';

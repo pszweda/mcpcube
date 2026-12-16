@@ -1,13 +1,13 @@
 <p align="center">
   <h1 align="center">MCPcube</h1>
-  <p align="center"><i>A Model Context Protocol server for Roundcube 1.7.3</i></p>
+  <p align="center"><i>A Model Context Protocol server for Roundcube 1.7.7</i></p>
 </p>
 
 ---
 
 MCPcube is a self-contained Roundcube plugin that exposes mailbox, contacts, and identity management through the [Model Context Protocol](https://modelcontextprotocol.io). It runs inside Roundcube and uses OAuth 2.1 Authorization Code with PKCE to authorize MCP clients.
 
-Maintained by [Ra's al Ghul](https://alghul.com).
+This fork adapts [MCPcube](https://github.com/imrasalghul/mcpcube) by [Ra's al Ghul](https://alghul.com) to Roundcube's native IMAP login and two-factor authentication.
 
 ## Features
 
@@ -22,13 +22,22 @@ Maintained by [Ra's al Ghul](https://alghul.com).
 
 ## Requirements
 
-- Roundcube 1.7.3
-- [OIDC-cube](https://github.com/imrasalghul/oidc-cube), installed and enabled
+- Roundcube 1.7.7
+- One fixed Roundcube `imap_host` including the transport and port, for example `tls://imap.example.com:143`
+- The `twofactor_gauthenticator` plugin enabled in Roundcube, with 2FA active for each account that pairs an agent
 - PHP 8.2 or newer with cURL, JSON, OpenSSL, and mbstring
 - MySQL/MariaDB, PostgreSQL, or SQLite
 - HTTPS for the Roundcube origin
 
-OIDC-cube supplies the OIDC/Auth0 login flow used by MCPcube to bind an authenticated Roundcube session to an MCP authorization grant.
+## Sign-in and approval
+
+Roundcube handles the mailbox password and the second factor. A user who opens an authorization link while signed out returns to the consent screen after login. A signed-in user can approve access from a session already verified by `twofactor_gauthenticator`. The plugin's trusted-device policy still applies. Accounts without 2FA can use regular webmail.
+
+MCPcube checks the active account and the two login timestamps recorded by `twofactor_gauthenticator` in the current session. It also checks the plugin's user policy through `__pluginAllowedByConfig()`. Verify this contract when updating the 2FA plugin.
+
+The user reviews the requested scopes and explicitly approves or denies the agent. The MCP client receives a bearer token. MCPcube encrypts a copy of the session's IMAP password in the Roundcube database using a separate key. Each tool request reconnects to the configured mailbox. Use a separate HTTP client for MCP requests so browser cookies stay in the browser.
+
+OAuth grants last one hour by default, capped by `mcpcube_token_ttl`. Clients must repeat authorization after expiry. Disabling 2FA suspends access while it is disabled. To permanently revoke an agent, use **Settings → MCPcube Agents** before disabling 2FA. Changing the IMAP endpoint or mailbox password requires pairing again.
 
 ## Installation
 
@@ -38,7 +47,7 @@ Install MCPcube at `plugins/mcpcube` and install production dependencies:
 composer install --no-dev
 ```
 
-Enable `mcpcube` in Roundcube's `plugins` configuration. Create the database tables using the matching schema:
+Create the tables once using the schema for your Roundcube database. Run these commands from the Roundcube root.
 
 ```sh
 mysql roundcube < plugins/mcpcube/SQL/mysql.initial.sql
@@ -58,6 +67,8 @@ openssl rand -base64 32
 
 Store the generated value in `mcpcube_encryption_key`. The key must remain outside the database and receive the same protection as other application secrets. Key loss or rotation invalidates existing agent credentials.
 
+Enable `mcpcube` after `twofactor_gauthenticator` in Roundcube's plugin list. Serve the Roundcube `public_html` directory and route `/mcp`, `/oauth/authorize`, `/oauth/register`, `/oauth/token` and both OAuth metadata paths under `/.well-known/` to `index.php`. Preserve the original request URI, query string and Authorization header.
+
 ## MCP connection
 
 Configure an MCP client with the Streamable HTTP endpoint:
@@ -76,7 +87,7 @@ The endpoint publishes OAuth protected-resource and authorization-server metadat
 | Contacts | `contacts.read` | `contacts.write` | `contacts.delete` |
 | Identities | `settings.read` | `settings.write` | `settings.delete` |
 
-The default grant is read-only: `mail.read contacts.read settings.read`.
+The default grant includes `mail.read contacts.read settings.read`. To allow only mail reading, set both `mcpcube_available_scopes` and `mcpcube_default_scopes` to `['mail.read']`.
 
 ## Security
 
@@ -84,10 +95,20 @@ MCPcube requires HTTPS, exact redirect URI matching, PKCE `S256`, and encrypted 
 
 Every destructive operation requires a separate confirmation call with an operation-bound HMAC token that expires after five minutes. Agent access can be revoked from **Settings → MCPcube Agents**.
 
+## Integration tests
+
+After installing Composer dependencies, run the following from the plugin directory with Docker and OpenSSL installed. Pass the path to the same `twofactor_gauthenticator` plugin used by your Roundcube installation.
+
+```sh
+sh tests/imap_smoke.sh /path/to/roundcube/plugins/twofactor_gauthenticator
+```
+
+The test uses disposable Roundcube 1.7.7 and GreenMail containers with an isolated network, a temporary TLS certificate, SQLite and a synthetic email. It exercises IMAP login, 2FA, consent, PKCE, reading a message, expiry and revocation. No production mailbox or database is needed.
+
 ## License
 
 MCPcube is released under the [MIT License](LICENSE).
 
 ## Attribution
 
-MCPcube is designed to run with [OIDC-cube](https://github.com/imrasalghul/oidc-cube) and uses [nikic/php-parser](https://github.com/nikic/PHP-Parser) for AST parsing. The project architecture is informed by Roundcube, the Model Context Protocol, and the upstream projects credited by OIDC-cube.
+MCPcube uses [nikic/php-parser](https://github.com/nikic/PHP-Parser) for AST parsing.

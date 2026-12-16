@@ -2,14 +2,6 @@
 
 declare(strict_types=1);
 
-/**
- * Symmetric crypto and token-generation helpers shared by every MCPcube
- * component. The encrypt/decrypt scheme (AES-256-GCM, random 96-bit nonce,
- * context-bound AAD, "\x01" version byte, base64) intentionally matches the
- * one used by the roundcube_oidc plugin so the same operational practices
- * (single independent key in config.inc.php, never in the database, rotate
- * only by re-pairing) apply to both.
- */
 final class mcpcube_crypto
 {
     /**
