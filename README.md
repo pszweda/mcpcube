@@ -37,7 +37,7 @@ MCPcube checks the active account and the two login timestamps recorded by `twof
 
 The user reviews the requested scopes and explicitly approves or denies the agent. The MCP client receives a bearer token. MCPcube encrypts a copy of the session's IMAP password in the Roundcube database using a separate key. Each tool request reconnects to the configured mailbox. Use a separate HTTP client for MCP requests so browser cookies stay in the browser.
 
-OAuth grants last one hour by default, capped by `mcpcube_token_ttl`. Clients must repeat authorization after expiry. Disabling 2FA suspends access while it is disabled. To permanently revoke an agent, use **Settings → MCPcube Agents** before disabling 2FA. Changing the IMAP endpoint or mailbox password requires pairing again.
+OAuth grants last one hour by default, capped by `mcpcube_token_ttl`. Clients must repeat authorization after expiry. Disabling 2FA suspends access while it is disabled. To permanently revoke an agent, use **Settings → AI assistant access** before disabling 2FA. Changing the IMAP endpoint or mailbox password requires pairing again.
 
 ## Installation
 
@@ -71,7 +71,9 @@ Enable `mcpcube` after `twofactor_gauthenticator` in Roundcube's plugin list. Se
 
 ## MCP connection
 
-Configure an MCP client with the Streamable HTTP endpoint:
+Open **Settings → AI assistant access** (**Ustawienia → Dostęp asystentów AI** in Polish) for setup commands for Codex, Claude Code and Gemini CLI. Include the `assets`, `localization` and `lib` directories when packaging the plugin. The guide uses the configured public URL, OAuth lifetime and available scopes.
+
+Configure an MCP client with the Streamable HTTP endpoint.
 
 ```text
 https://mail.example.com/mcp
@@ -93,7 +95,7 @@ The default grant includes `mail.read contacts.read settings.read`. To allow onl
 
 MCPcube requires HTTPS, exact redirect URI matching, PKCE `S256`, and encrypted credential storage. The executable MCP interface parses a restricted PHP subset into an allow-listed AST and evaluates it with a constrained interpreter; arbitrary PHP execution, includes, functions, classes, and dynamic method names are rejected.
 
-Every destructive operation requires a separate confirmation call with an operation-bound HMAC token that expires after five minutes. Agent access can be revoked from **Settings → MCPcube Agents**.
+Every destructive operation requires a separate confirmation call with an operation-bound HMAC token that expires after five minutes. Agent access can be revoked from **Settings → AI assistant access**.
 
 ## Integration tests
 

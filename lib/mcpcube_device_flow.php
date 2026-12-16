@@ -28,20 +28,9 @@ final class mcpcube_device_flow
 {
     private const RATE_LIMIT_CACHE = 'mcpcube_ratelimit';
 
-    /** @return array<string, string> scope => human description, for the consent screen */
-    public static function scope_descriptions(): array
+    private static function text(string $key): string
     {
-        return [
-            'mail.read' => 'Read your mail folders and messages',
-            'mail.write' => 'Send mail on your behalf, and organize messages (move, flag, create folders)',
-            'mail.delete' => 'Permanently delete messages and folders (a confirmation step is always required first)',
-            'contacts.read' => 'Read your contacts',
-            'contacts.write' => 'Create and edit contacts',
-            'contacts.delete' => 'Permanently delete contacts (a confirmation step is always required first)',
-            'settings.read' => 'Read your identities and mail settings',
-            'settings.write' => 'Create and edit identities and mail settings',
-            'settings.delete' => 'Permanently delete identities (a confirmation step is always required first)',
-        ];
+        return rcmail::get_instance()->gettext($key, 'mcpcube');
     }
 
     // ---------------------------------------------------------------
@@ -228,7 +217,7 @@ final class mcpcube_device_flow
         $this->register_handler('plugin.body', function () use ($row, $userCode) {
             return $this->render_consent_body($row, $userCode);
         });
-        $rcmail->output->set_pagetitle('Authorize agent');
+        $rcmail->output->set_pagetitle(self::text('authorize'));
         $rcmail->output->send('plugin');
     }
 
@@ -237,8 +226,7 @@ final class mcpcube_device_flow
         $rcmail = rcmail::get_instance();
 
         if (!$rcmail->check_request(rcube_utils::INPUT_POST)) {
-            $rcmail->output->show_message('This request could not be verified. Please try the link again.', 'error');
-            $this->render_done('Authorization failed. Please reopen the authorization link.');
+            $this->render_done(self::text('invalidrequest'));
             return;
         }
 
@@ -250,22 +238,19 @@ final class mcpcube_device_flow
         $table = $db->table_name('mcpcube_device_codes', true);
 
         if ($row === null) {
-            $rcmail->output->show_message('This login link has expired or was already used. Ask the agent for a new one.', 'error');
-            $this->render_done('Authorization failed. Please reopen the authorization link.');
+            $this->render_done(self::text('invalidcode'));
             return;
         }
 
         if (!in_array($decision, ['approve', 'deny'], true)) {
-            $rcmail->output->show_message('Invalid approval decision.', 'error');
-            $this->render_done('Authorization failed. Please reopen the authorization link.');
+            $this->render_done(self::text('invaliddecision'));
             return;
         }
 
         if ($decision === 'deny') {
             $db->query("UPDATE {$table} SET `status` = " . $db->quote('denied')
                 . ' WHERE `id` = ? AND `status` = ' . $db->quote('pending'), $row['id']);
-            $rcmail->output->show_message('Denied. The agent will not be given access.', 'confirmation');
-            $this->render_done('Access denied. You can close this window.');
+            $this->render_done(self::text('denied'));
             return;
         }
 
@@ -277,8 +262,7 @@ final class mcpcube_device_flow
                 'type' => 'php',
                 'message' => 'MCPcube consent approval failed: ' . preg_replace('/[\r\n]+/', ' ', $e->getMessage()),
             ], true, false);
-            $rcmail->output->show_message('Could not authorize the agent. Please try again.', 'error');
-            $this->render_done('Authorization failed. Please reopen the authorization link.');
+            $this->render_done(self::text('failed'));
             return;
         }
 
@@ -294,7 +278,7 @@ final class mcpcube_device_flow
             }
         }
 
-        $this->render_done('Approved. You can return to your agent - it will finish connecting automatically within a few seconds.');
+        $this->render_done(self::text('approved'));
     }
 
     /** @param array<string, mixed> $row */
@@ -438,39 +422,36 @@ final class mcpcube_device_flow
     {
         if ($row === null) {
             return html::div(['class' => 'boxcontent formcontent'],
-                html::tag('h2', [], html::quote('Authorize agent'))
+                html::tag('h2', [], html::quote(self::text('authorize')))
                 . html::p(['class' => 'notice'], html::quote(
-                    $userCode === ''
-                        ? 'Enter the code shown by your agent to continue.'
-                        : 'This login link has expired or was already used. Ask the agent for a new one.'
+                    self::text($userCode === '' ? 'entercode' : 'invalidcode')
                 ))
                 . $this->render_code_entry_form());
         }
 
-        $descriptions = self::scope_descriptions();
         $scopeItems = '';
         foreach (explode(',', (string) $row['requested_scopes']) as $scope) {
             $scope = trim($scope);
             if ($scope === '') {
                 continue;
             }
-            $scopeItems .= html::tag('li', [], html::quote($descriptions[$scope] ?? $scope));
+            $scopeItems .= html::tag('li', [], html::quote(self::text($scope)));
         }
 
         $rcmail = rcmail::get_instance();
         $form = html::tag('input', ['type' => 'hidden', 'name' => '_token', 'value' => $rcmail->get_request_token()])
             . html::tag('input', ['type' => 'hidden', 'name' => '_user_code', 'value' => (string) $row['user_code']])
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'approve', 'class' => 'button mainaction'], html::quote('Approve'))
+            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'approve', 'class' => 'button mainaction'], html::quote(self::text('approve')))
             . ' '
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'deny', 'class' => 'button'], html::quote('Deny'));
+            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'deny', 'class' => 'button'], html::quote(self::text('deny')));
 
-        $body = html::tag('h2', [], html::quote('Authorize agent'))
-            . html::p([], html::quote(sprintf(
-                '"%s" wants access to %s until %s UTC. It will be able to:',
-                $row['client_label'], $rcmail->user->get_username(), gmdate('Y-m-d H:i:s', time() + self::tokenLifetime($row))
-            )))
+        $body = html::tag('h2', [], html::quote(self::text('authorize')))
+            . html::p([], html::quote(sprintf(self::text('request'), $row['client_label'], $rcmail->user->get_username())))
             . html::tag('ul', [], $scopeItems)
-            . html::p(['class' => 'notice'], html::quote('Any delete action will always show a preview and ask again before anything is permanently removed.'))
+            . html::p([], html::quote(sprintf(self::text('until'), $rcmail->format_date(
+                new DateTimeImmutable('@' . (time() + self::tokenLifetime($row))), 'Y-m-d H:i T'
+            ))))
+            . html::p(['class' => 'notice'], html::quote(self::text('warning')))
             . html::tag('form', ['method' => 'post', 'action' => $rcmail->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-pair'])], $form);
 
         return html::div(['class' => 'boxcontent formcontent'], $body);
@@ -480,11 +461,16 @@ final class mcpcube_device_flow
     {
         $config = rcmail::get_instance()->config;
         $ttl = (int) $config->get('mcpcube_token_ttl', 30 * 86400);
-        if (!empty($row['oauth_request_id'])) {
-            $ttl = min($ttl, (int) $config->get('mcpcube_oauth_access_ttl', 3600));
-        }
+        return !empty($row['oauth_request_id']) ? self::oauthLifetime() : max(1, $ttl);
+    }
 
-        return max(1, $ttl);
+    public static function oauthLifetime(): int
+    {
+        $config = rcmail::get_instance()->config;
+        return max(1, min(
+            (int) $config->get('mcpcube_token_ttl', 30 * 86400),
+            (int) $config->get('mcpcube_oauth_access_ttl', 3600)
+        ));
     }
 
     private function render_code_entry_form(): string
@@ -495,15 +481,15 @@ final class mcpcube_device_flow
             . html::tag('input', ['type' => 'hidden', 'name' => '_action', 'value' => 'plugin.mcpcube-pair'])
             . html::tag('input', ['type' => 'text', 'name' => 'user_code', 'placeholder' => 'XXXX-XXXX', 'autocapitalize' => 'characters'])
             . ' '
-            . html::tag('button', ['type' => 'submit', 'class' => 'button mainaction'], html::quote('Continue')));
+            . html::tag('button', ['type' => 'submit', 'class' => 'button mainaction'], html::quote(self::text('continue'))));
     }
 
     private function render_done(string $message): void
     {
         $rcmail = rcmail::get_instance();
         $this->register_handler('plugin.body', fn () => html::div(['class' => 'boxcontent formcontent'],
-            html::tag('h2', [], html::quote('MCPcube')) . html::p([], html::quote($message))));
-        $rcmail->output->set_pagetitle('MCPcube');
+            html::tag('h2', [], html::quote(self::text('module'))) . html::p([], html::quote($message))));
+        $rcmail->output->set_pagetitle(self::text('module'));
         $rcmail->output->send('plugin');
     }
 

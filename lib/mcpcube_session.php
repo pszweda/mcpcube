@@ -49,7 +49,7 @@ final class mcpcube_session
             http_response_code(403);
             header('Cache-Control: no-store');
             header('Content-Type: text/plain; charset=UTF-8');
-            exit('MCPcube requires two-factor authentication. Enable 2FA in Roundcube settings, sign in again and reopen the authorization link.');
+            exit(rcmail::get_instance()->gettext('required', 'mcpcube'));
         }
     }
 
@@ -66,7 +66,7 @@ final class mcpcube_session
             && $factor->__pluginAllowedByConfig();
     }
 
-    private static function verified(): bool
+    public static function verified(): bool
     {
         $app = rcmail::get_instance();
         $login = $_SESSION['twofactor_gauthenticator_login'] ?? null;

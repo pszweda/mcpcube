@@ -145,6 +145,9 @@ request('/?_task=settings&_action=plugin.mcpcube-pair', [
 check($db->query("SELECT count(*) FROM mcpcube_device_codes WHERE status='denied'")->fetchColumn() === 1
     && $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 1, 'Denied request has no token');
 [, $agents] = request('/?_task=settings&_action=plugin.mcpcube-agents');
-check(!str_contains($agents, 'Internal Error'), 'Agent list after bearer request');
-request('/?_task=settings&_action=plugin.mcpcube-agents-revoke', ['_id' => field($agents, '_id'), '_token' => field($agents, '_token')]);
+check(str_contains($agents, 'AI assistant access') && str_contains($agents, 'Read mail folders and messages')
+    && !str_contains($agents, '[mcpcube.'), 'Localized English agent list after bearer request');
+[, , $back] = request('/?_task=settings&_action=plugin.mcpcube-agents-revoke', ['_id' => field($agents, '_id'), '_token' => field($agents, '_token')]);
+[, $revoked] = request(localPath($back));
+check(str_contains($revoked, 'Revoked') && !str_contains($revoked, 'name="_id"'), 'Revoked connection has no action');
 check(request('/mcp', $rpc, $access, true)[0] === 401, 'Revoked token rejected');

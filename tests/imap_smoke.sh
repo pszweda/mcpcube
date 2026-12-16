@@ -33,7 +33,7 @@ mail=$(docker run --rm -d "$@" -v "$tls/test.p12:/tmp/test.p12:ro" \
 cat > "$tls/setup.sh" <<'SETUP'
 cd /usr/src/roundcubemail
 mkdir plugins/mcpcube
-cp -R /plugin/mcpcube.php /plugin/lib /plugin/vendor /plugin/config.inc.php.dist plugins/mcpcube/
+cp -R /plugin/mcpcube.php /plugin/lib /plugin/localization /plugin/assets /plugin/vendor /plugin/config.inc.php.dist plugins/mcpcube/
 cp -R /factor plugins/twofactor_gauthenticator
 rm -f plugins/twofactor_gauthenticator/config.inc.php
 cat > config/config.inc.php <<'PHP'
@@ -51,6 +51,8 @@ cat > plugins/mcpcube/config.inc.php <<'PHP'
 <?php
 $config['mcpcube_public_url'] = 'https://mail.example.test';
 $config['mcpcube_encryption_key'] = getenv('TEST_AGENT_KEY');
+$config['mcpcube_available_scopes'] = ['mail.read', 'contacts.read', 'settings.read'];
+$config['mcpcube_default_scopes'] = $config['mcpcube_available_scopes'];
 PHP
 export TEST_SESSION_KEY=$(php -r 'echo bin2hex(random_bytes(12));')
 export TEST_AGENT_KEY=$(php -r 'echo base64_encode(random_bytes(32));')

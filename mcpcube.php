@@ -33,6 +33,9 @@ class mcpcube extends rcube_plugin
     {
         $this->load_config('config.inc.php.dist');
         $this->load_config('config.inc.php');
+        if (rcmail::get_instance()->task === 'settings') {
+            $this->add_texts('localization/');
+        }
 
         // Unauthenticated JSON API, reachable under task=login exactly like
         // this plugin's own MCP bearer-token auth requires - Roundcube's
@@ -105,8 +108,8 @@ class mcpcube extends rcube_plugin
         $args['actions'][] = [
             'action' => self::AGENTS_ACTION,
             'type' => 'link',
-            'label' => 'MCPcube Agents',
-            'title' => 'Manage AI agents authorized to access this mailbox',
+            'label' => 'mcpcube.module',
+            'title' => 'mcpcube.module',
         ];
 
         return $args;
@@ -332,15 +335,29 @@ class mcpcube extends rcube_plugin
 
     public function agentsSettings(): void
     {
-        mcpcube_session::requireVerified();
         $rcmail = rcmail::get_instance();
+        if (isset($_SESSION['mcpcube_revoke_result'])) {
+            $success = $_SESSION['mcpcube_revoke_result'];
+            $rcmail->session->remove('mcpcube_revoke_result');
+            $rcmail->output->show_message(
+                $this->gettext($success ? 'revokednotice' : 'revokeerror'),
+                $success ? 'confirmation' : 'error'
+            );
+        }
+        $this->include_stylesheet('assets/settings.css');
+        $this->include_script('assets/settings.js');
         $this->register_output_handler('plugin.body', [$this, 'agentsSettingsBody']);
-        $rcmail->output->set_pagetitle('MCPcube Agents');
+        $rcmail->output->set_pagetitle($this->gettext('module'));
         $rcmail->output->send('plugin');
     }
 
     public function agentsSettingsBody(): string
     {
+        require_once __DIR__ . '/lib/mcpcube_settings.php';
+        if (!mcpcube_session::verified()) {
+            return mcpcube_settings::render([], false);
+        }
+
         $rcmail = rcmail::get_instance();
         $db = $rcmail->get_dbh();
         $table = $db->table_name('mcpcube_agents', true);
@@ -350,53 +367,12 @@ class mcpcube extends rcube_plugin
             (int) $rcmail->user->ID
         );
 
-        $rows = '';
+        $agents = [];
         while (is_array($agent = $db->fetch_assoc($result))) {
-            $status = $agent['revoked'] !== null
-                ? 'Revoked'
-                : (strtotime($agent['expires'] . ' UTC') <= time() ? 'Expired' : 'Active');
-
-            $revokeButton = $agent['revoked'] !== null ? '' : html::tag('form', [
-                'method' => 'post',
-                'action' => $rcmail->url(['_task' => 'settings', '_action' => self::AGENTS_REVOKE_ACTION]),
-                'style' => 'display:inline',
-            ], html::tag('input', ['type' => 'hidden', 'name' => '_token', 'value' => $rcmail->get_request_token()])
-                . html::tag('input', ['type' => 'hidden', 'name' => '_id', 'value' => (string) $agent['id']])
-                . html::tag('button', ['type' => 'submit', 'class' => 'button'], html::quote('Revoke')));
-
-            $rows .= html::tag('tr', [], ''
-                . html::tag('td', [], html::quote((string) $agent['label']))
-                . html::tag('td', [], html::quote(str_replace(',', ', ', (string) $agent['scopes'])))
-                . html::tag('td', [], html::quote((string) $agent['created']))
-                . html::tag('td', [], html::quote((string) $agent['expires']))
-                . html::tag('td', [], html::quote((string) ($agent['last_used'] ?? 'never')))
-                . html::tag('td', [], html::quote($status))
-                . html::tag('td', [], $revokeButton));
+            $agents[] = $agent;
         }
 
-        if ($rows === '') {
-            $rows = html::tag('tr', [], html::tag('td', ['colspan' => 7], html::quote('No agents have been authorized yet.')));
-        }
-
-        $tableHtml = html::tag('table', ['class' => 'records-table'],
-            html::tag('thead', [], html::tag('tr', [], ''
-                . html::tag('th', [], html::quote('Agent'))
-                . html::tag('th', [], html::quote('Scopes'))
-                . html::tag('th', [], html::quote('Authorized'))
-                . html::tag('th', [], html::quote('Expires'))
-                . html::tag('th', [], html::quote('Last used'))
-                . html::tag('th', [], html::quote('Status'))
-                . html::tag('th', [], '')))
-            . html::tag('tbody', [], $rows));
-
-        $body = html::tag('h2', [], html::quote('MCPcube Agents'))
-            . html::p([], html::quote(
-                'AI agents currently (or previously) authorized to access this mailbox via MCPcube. '
-                    . 'Revoking an agent immediately invalidates its access; the agent must be paired again afterward.'
-            ))
-            . $tableHtml;
-
-        return html::div(['class' => 'boxcontent formcontent'], $body);
+        return mcpcube_settings::render($agents, true);
     }
 
     public function revokeAgent(): void
@@ -405,7 +381,7 @@ class mcpcube extends rcube_plugin
         $rcmail = rcmail::get_instance();
 
         if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !$rcmail->check_request(rcube_utils::INPUT_POST)) {
-            $rcmail->output->show_message('This request could not be verified.', 'error');
+            $rcmail->output->show_message($this->gettext('invalidrequest'), 'error');
             $this->agentsSettings();
             return;
         }
@@ -413,14 +389,14 @@ class mcpcube extends rcube_plugin
         $id = (int) rcube_utils::get_input_value('_id', rcube_utils::INPUT_POST);
         $db = $rcmail->get_dbh();
         $table = $db->table_name('mcpcube_agents', true);
-        $db->query(
+        $result = $db->query(
             "UPDATE {$table} SET `revoked` = " . $db->now() . ' WHERE `id` = ? AND `user_id` = ? AND `revoked` IS NULL',
             $id,
             (int) $rcmail->user->ID
         );
 
-        $rcmail->output->show_message('Agent revoked.', 'confirmation');
-        $rcmail->output->command('redirect', $rcmail->url(['_task' => 'settings', '_action' => self::AGENTS_ACTION]));
+        $_SESSION['mcpcube_revoke_result'] = !$db->is_error($result) && $db->affected_rows($result) === 1;
+        $rcmail->output->redirect(['_task' => 'settings', '_action' => self::AGENTS_ACTION]);
     }
 
     private function register_output_handler(string $name, callable $callback): void

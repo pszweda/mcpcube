@@ -32,7 +32,32 @@ async function test(browser) {
   await login();
   await page.waitForSelector('#messagelist', {state: 'attached'});
   await page.goto(origin + '/?_task=settings');
-  await page.click('a[href*="plugin.twofactor_gauthenticator"]');
+  const access = page.locator('a[href*="plugin.mcpcube-agents"]').first();
+  assert.equal((await access.innerText()).trim(), 'Dostęp asystentów AI');
+  await access.click();
+  await page.waitForSelector('.mcp-guide');
+  assert.match(await page.innerText('.mcp-note'), /2FA/);
+  assert.equal(await page.locator('.mcp-scroll').count(), 0);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  for (const [client, command] of [
+    ['codex', 'codex mcp login mcpcube --scopes mail.read,contacts.read,settings.read'],
+    ['claude', 'claude mcp login mcpcube'],
+    ['gemini', '/mcp auth mcpcube']
+  ]) {
+    await page.click('[aria-controls="mcp-' + client + '"]');
+    const panel = page.locator('.mcp-panel:visible');
+    assert.equal(await panel.count(), 1);
+    assert.ok((await panel.locator('code').first().textContent()).endsWith('https://mail.example.test/mcp'));
+    await panel.locator('.mcp-copy').last().click();
+    await panel.getByText('Skopiowano', {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+  }
+  await page.setViewportSize({width: 390, height: 844});
+  await page.reload();
+  assert.ok(await page.locator('.mcp-guide').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await page.setViewportSize({width: 1280, height: 800});
+  console.log('OK Polish settings, three guides, copy buttons and mobile layout');
+  await page.click('.mcp-note a');
   assert.equal((await context.request.post(endpoint, {
     headers: {Origin: 'https://other.example.test'},
     form: {_token: await page.inputValue('#twofactor_gauthenticator-form [name=_token]'), operation: 'create'}
@@ -100,6 +125,8 @@ async function test(browser) {
   console.log('OK Pending login blocks mailbox, enrollment, removal, consent and replay');
   await page.click('#passkey-login');
   await page.waitForSelector('button[value=approve]');
+  assert.equal(await page.innerText('button[value=approve]'), 'Zezwól');
+  assert.match(await page.innerText('#layout-content'), /Odczyt folderów i wiadomości/);
   const consent = await context.request.post(page.url(), {
     form: {_decision: 'approve', _user_code: await page.inputValue('[name=_user_code]'),
       _token: await page.inputValue('form:has([name=_user_code]) [name=_token]')}, maxRedirects: 0
@@ -118,6 +145,14 @@ async function test(browser) {
   });
   assert.equal((await rpc()).status, 200);
   console.log('OK Passkey-only sign-in resumes consent, OAuth and MCP');
+  await page.goto(origin + '/?_task=settings&_action=plugin.mcpcube-agents');
+  assert.match(await page.innerText('.mcp-scroll'), /Aktywne/);
+  assert.match(await page.innerText('.mcp-footer'), /Tylko odczyt/);
+  await page.setViewportSize({width: 390, height: 844});
+  await page.reload();
+  await page.waitForSelector('.mcp-action button');
+  assert.ok(await page.locator('.mcp-scroll').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await page.setViewportSize({width: 1280, height: 800});
   await page.goto(settings);
   await page.click('[id="2FA_setup_fields"]');
   const recovery = await page.locator('[name="2FA_recovery_codes[]"]').first().inputValue();
