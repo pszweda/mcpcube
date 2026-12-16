@@ -107,7 +107,7 @@ check(request($pair, $approve)[0] === 403 && !$db->query('SELECT count(*) FROM m
 [, , $resume] = request(localPath($mail));
 check(str_contains($resume, 'plugin.mcpcube-pair'), 'Resume approval after 2FA');
 [, $consent] = request(localPath($resume));
-check(str_contains($consent, 'Test agent') && field($consent, '_user_code') === $params['user_code'], 'Correct consent form');
+check(str_contains($consent, 'Abeon Mail') && str_contains($consent, 'Test agent') && field($consent, '_user_code') === $params['user_code'], 'Correct consent form');
 $approve['_token'] = field($consent, '_token');
 request($pair, ['_months' => '12'] + $approve);
 check((int) $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 0, 'Login alone grants no access');

@@ -36,13 +36,13 @@ final class mcpcube_grant
         return max(1, (int) rcmail::get_instance()->config->get('mcpcube_oauth_access_ttl', 3600));
     }
 
-    public static function selector(array $terms, int $selected, bool $compact = false): string
+    public static function selector(array $terms, int $selected): string
     {
         $app = rcmail::get_instance();
         $options = '';
         foreach ($terms as $months => $end) {
-            $date = $app->format_date(gmdate('Y-m-d H:i:s', $end) . ' UTC', 'Y-m-d H:i');
-            $label = $months ? $app->gettext('term' . $months, 'mcpcube') . ($compact ? '' : ' · ' . $date) : $date;
+            $label = $months ? $app->gettext('term' . $months, 'mcpcube')
+                : $app->format_date(gmdate('Y-m-d H:i:s', $end) . ' UTC', 'Y-m-d H:i');
             $attrs = ['value' => (string) $months];
             if ($selected === $end) {
                 $attrs['selected'] = 'selected';
@@ -50,7 +50,7 @@ final class mcpcube_grant
             $options .= html::tag('option', $attrs, html::quote($label));
         }
         return html::tag('label', ['class' => 'mcp-duration'],
-            html::quote($app->gettext($compact ? 'period' : 'duration', 'mcpcube'))
+            html::quote($app->gettext('period', 'mcpcube'))
             . html::tag('select', ['name' => '_months', 'class' => 'form-control'], $options));
     }
 }

@@ -1,6 +1,7 @@
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const http = require('node:http');
 const origin = process.argv[2];
 const settings = origin + '/?_task=settings&_action=plugin.twofactor_gauthenticator';
 const endpoint = settings + '-passkey';
@@ -95,7 +96,10 @@ async function test(browser) {
   await page.waitForFunction(() => document.querySelectorAll('.passkey-remove').length === 1);
   assert.match(await page.textContent('.formcontent'), /Second key/);
   console.log('OK Removing one of two passkeys keeps the other');
-  const redirect = 'https://client.example.test/callback';
+  const receiver = http.createServer((request, response) => response.end('OK'));
+  await new Promise(resolve => receiver.listen(0, '127.0.0.1', resolve));
+  receiver.unref();
+  const redirect = 'http://127.0.0.1:' + receiver.address().port + '/callback';
   const client = await fetch(origin + '/oauth/register', {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({redirect_uris: [redirect], client_name: 'Passkey agent'})
@@ -106,8 +110,8 @@ async function test(browser) {
     code_challenge_method: 'S256', scope: 'mail.read', state: 'test',
     code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url')
   };
-  async function pair() {
-    const response = await fetch(origin + '/oauth/authorize?' + new URLSearchParams(oauth), {redirect: 'manual'});
+  async function pair(scope = oauth.scope) {
+    const response = await fetch(origin + '/oauth/authorize?' + new URLSearchParams({...oauth, scope}), {redirect: 'manual'});
     return new URL(response.headers.get('location')).search;
   }
   const link = '/' + await pair();
@@ -146,15 +150,19 @@ async function test(browser) {
   await page.waitForSelector('button[value=approve]');
   assert.equal(await page.innerText('button[value=approve]'), 'Zezwól');
   assert.match(await page.innerText('#layout-content'), /Odczyt folderów i wiadomości/);
-  assert.equal(await page.inputValue('[name=_months]'), '1');
-  assert.deepEqual(await page.locator('[name=_months] option').evaluateAll(nodes => nodes.map(n => n.value)), ['1', '3', '6']);
-  await page.selectOption('[name=_months]', '3');
-  const consent = await context.request.post(page.url(), {
-    form: {_decision: 'approve', _months: await page.inputValue('[name=_months]'), _user_code: await page.inputValue('[name=_user_code]'),
-      _token: await page.inputValue('form:has([name=_user_code]) [name=_token]')}, maxRedirects: 0
-  });
-  const callback = new URL(consent.headers().location);
+  assert.ok(await page.locator('.mcp-brand img').evaluate(image => image.naturalWidth > 0));
+  assert.equal(await page.innerText('.mcp-read'), 'Tylko odczyt');
+  assert.match(await page.innerText('.mcp-parties'), /Passkey agent/);
+  assert.match(await page.innerText('.mcp-return'), /wrócisz do aplikacji/);
+  assert.equal(await page.inputValue('[name=_months]:checked'), '1');
+  assert.deepEqual(await page.locator('[name=_months]').evaluateAll(nodes => nodes.map(n => n.value)), ['1', '3', '6']);
+  await page.locator('.mcp-terms label').nth(1).click();
+  assert.equal(await page.inputValue('[name=_months]:checked'), '3');
+  await Promise.all([page.waitForURL(redirect + '**'), page.click('button[value=approve]')]);
+  receiver.close();
+  const callback = new URL(page.url());
   assert.equal(callback.origin + callback.pathname, redirect);
+  assert.equal(callback.searchParams.get('state'), oauth.state);
   const exchange = await fetch(origin + '/oauth/token', {method: 'POST', body: new URLSearchParams({
     grant_type: 'authorization_code', client_id: oauth.client_id, redirect_uri: redirect,
     code: callback.searchParams.get('code'), code_verifier: verifier
@@ -187,6 +195,20 @@ async function test(browser) {
   await page.click('.mcp-edit summary');
   assert.ok(await page.locator('.mcp-scroll').evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.setViewportSize({width: 1280, height: 800});
+  await page.goto(origin + '/' + await pair('mail.read mail.write contacts.delete'));
+  assert.equal(await page.locator('.mcp-read').count(), 0);
+  assert.equal(await page.locator('.mcp-permissions li').count(), 3);
+  assert.match(await page.innerText('.mcp-caution'), /w Twoim imieniu/);
+  assert.match(await page.innerText('.mcp-caution'), /sam potwierdzić usunięcie/);
+  await page.setViewportSize({width: 360, height: 740});
+  await page.reload();
+  await page.evaluate(() => document.documentElement.classList.add('dark-mode'));
+  assert.ok(await page.locator('.mcp-consent').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await page.click('[value=deny]');
+  await page.waitForSelector('.mcp-sheet a');
+  assert.match(await page.innerText('.mcp-sheet'), /Odmówiono dostępu/);
+  await page.setViewportSize({width: 1280, height: 800});
+  console.log('OK Mobile permissions, warning and denial');
   await page.goto(settings);
   async function captureQr() {
     await page.evaluate(() => {

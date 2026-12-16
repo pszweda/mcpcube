@@ -103,6 +103,7 @@ class mcpcube extends rcube_plugin
     public function pair(): void
     {
         mcpcube_session::requireVerified();
+        $this->include_stylesheet('assets/consent.css');
         (new mcpcube_device_flow())->consent();
     }
 

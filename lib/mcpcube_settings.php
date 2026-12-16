@@ -74,7 +74,7 @@ final class mcpcube_settings
                           <form method="post" action="<?= html::quote($app->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-agents-term'])) ?>">
                             <input type="hidden" name="_token" value="<?= html::quote($app->get_request_token()) ?>">
                             <input type="hidden" name="_id" value="<?= (int) $agent['id'] ?>">
-                            <?= mcpcube_grant::selector($choices, strtotime($agent['expires'] . ' UTC'), true) ?>
+                            <?= mcpcube_grant::selector($choices, strtotime($agent['expires'] . ' UTC')) ?>
                             <button type="submit" class="btn btn-primary btn-sm"><?= $t('save') ?></button>
                           </form>
                         </details>

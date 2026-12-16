@@ -437,64 +437,32 @@ final class mcpcube_device_flow
     private function render_consent_body(?array $row, string $userCode): string
     {
         if ($row === null) {
-            return html::div(['class' => 'boxcontent formcontent'],
-                html::tag('h2', [], html::quote(self::text('authorize')))
-                . html::p(['class' => 'notice'], html::quote(
-                    self::text($userCode === '' ? 'entercode' : 'invalidcode')
-                ))
-                . $this->render_code_entry_form());
+            return $this->render_page(null, self::text($userCode === '' ? 'entercode' : 'invalidcode'), true);
         }
-
-        $scopeItems = '';
-        $canDelete = false;
-        foreach (explode(',', (string) $row['requested_scopes']) as $scope) {
-            $scope = trim($scope);
-            if ($scope === '') {
-                continue;
-            }
-            $canDelete = $canDelete || str_ends_with($scope, '.delete');
-            $scopeItems .= html::tag('li', [], html::quote(self::text($scope)));
-        }
-
-        $rcmail = rcmail::get_instance();
-        $terms = mcpcube_grant::terms(time());
-        $duration = !empty($row['oauth_request_id'])
-            ? mcpcube_grant::selector($terms, reset($terms))
-            : html::p([], html::quote(sprintf(self::text('until'), $rcmail->format_date(
-                new DateTimeImmutable('@' . (time() + (int) $rcmail->config->get('mcpcube_token_ttl', 30 * 86400))), 'Y-m-d H:i T'
-            ))));
-        $form = $duration . html::tag('input', ['type' => 'hidden', 'name' => '_token', 'value' => $rcmail->get_request_token()])
-            . html::tag('input', ['type' => 'hidden', 'name' => '_user_code', 'value' => (string) $row['user_code']])
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'approve', 'class' => 'btn btn-primary'], html::quote(self::text('approve')))
-            . ' '
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'deny', 'class' => 'btn btn-outline-secondary'], html::quote(self::text('deny')));
-
-        $body = html::tag('h2', [], html::quote(self::text('authorize')))
-            . html::p([], html::quote(sprintf(self::text('request'), $row['client_label'], $rcmail->user->get_username())))
-            . html::tag('ul', [], $scopeItems)
-            . ($canDelete ? html::p(['class' => 'alert alert-warning'], html::quote(self::text('deletewarning'))) : '')
-            . html::p(['class' => 'notice'], html::quote(self::text('warning')))
-            . html::tag('form', ['method' => 'post', 'action' => $rcmail->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-pair'])], $form);
-
-        return html::div(['class' => 'boxcontent formcontent mcp-consent'], $body);
+        return $this->render_page($row);
     }
 
-    private function render_code_entry_form(): string
+    private function render_page(?array $row, string $message = '', bool $enterCode = false): string
     {
-        $rcmail = rcmail::get_instance();
-        return html::tag('form', ['method' => 'get', 'action' => $rcmail->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-pair'])],
-            html::tag('input', ['type' => 'hidden', 'name' => '_task', 'value' => 'settings'])
-            . html::tag('input', ['type' => 'hidden', 'name' => '_action', 'value' => 'plugin.mcpcube-pair'])
-            . html::tag('input', ['type' => 'text', 'name' => 'user_code', 'placeholder' => 'XXXX-XXXX', 'autocapitalize' => 'characters'])
-            . ' '
-            . html::tag('button', ['type' => 'submit', 'class' => 'button mainaction'], html::quote(self::text('continue'))));
+        $app = rcmail::get_instance();
+        $t = static fn (string $key): string => html::quote(self::text($key));
+        $logo = $app->output->get_skin_file('/images/logo.svg');
+        $brand = $app->config->get('mcpcube_consent_brand', $app->config->get('product_name', 'Roundcube'));
+        $scopes = array_values(array_unique(array_filter(array_map('trim', explode(',', $row['requested_scopes'] ?? '')))));
+        $readOnly = $scopes && !array_diff($scopes, ['mail.read', 'contacts.read', 'settings.read']);
+        $canSend = in_array('mail.write', $scopes, true);
+        $canDelete = array_intersect($scopes, ['mail.delete', 'contacts.delete', 'settings.delete']);
+        $oauth = !empty($row['oauth_request_id']);
+        $terms = mcpcube_grant::terms(time());
+        ob_start();
+        require __DIR__ . '/consent.php';
+        return (string) ob_get_clean();
     }
 
     private function render_done(string $message): void
     {
         $rcmail = rcmail::get_instance();
-        $this->register_handler('plugin.body', fn () => html::div(['class' => 'boxcontent formcontent'],
-            html::tag('h2', [], html::quote(self::text('module'))) . html::p([], html::quote($message))));
+        $this->register_handler('plugin.body', fn () => $this->render_page(null, $message));
         $rcmail->output->set_pagetitle(self::text('module'));
         $rcmail->output->send('plugin');
     }
