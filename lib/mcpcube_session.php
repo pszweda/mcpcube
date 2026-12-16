@@ -60,7 +60,9 @@ final class mcpcube_session
 
         return $factor instanceof twofactor_gauthenticator
             && is_callable([$factor, '__pluginAllowedByConfig'])
-            && !empty($app->user->get_prefs()['twofactor_gauthenticator']['activate'])
+            && (is_callable([$factor, 'hasActiveFactor'])
+                ? $factor->hasActiveFactor()
+                : !empty($app->user->get_prefs()['twofactor_gauthenticator']['activate']))
             && $factor->__pluginAllowedByConfig();
     }
 

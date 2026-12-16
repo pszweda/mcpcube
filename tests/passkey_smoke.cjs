@@ -1,0 +1,176 @@
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const origin = process.argv[2];
+const settings = origin + '/?_task=settings&_action=plugin.twofactor_gauthenticator';
+const endpoint = settings + '-passkey';
+
+async function test(browser) {
+  const context = await browser.newContext({locale: 'pl-PL'});
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('dialog', dialog => dialog.accept());
+  const session = await context.newCDPSession(page);
+  await session.send('WebAuthn.enable');
+  const addAuthenticator = () => session.send('WebAuthn.addVirtualAuthenticator', {options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true
+  }});
+
+  const first = await addAuthenticator();
+
+  async function login(path = '/') {
+    await context.clearCookies();
+    await page.goto(origin + path);
+    await page.fill('input[name=_user]', 'test');
+    await page.fill('input[name=_pass]', 'example');
+    await page.press('input[name=_pass]', 'Enter');
+  }
+
+  await login();
+  await page.waitForSelector('#messagelist', {state: 'attached'});
+  await page.goto(origin + '/?_task=settings');
+  await page.click('a[href*="plugin.twofactor_gauthenticator"]');
+  assert.equal((await context.request.post(endpoint, {
+    headers: {Origin: 'https://other.example.test'},
+    form: {_token: await page.inputValue('#twofactor_gauthenticator-form [name=_token]'), operation: 'create'}
+  })).status(), 400);
+  await page.fill('#passkey-label', 'Test key');
+  await page.click('#passkey-add');
+  await page.waitForSelector('.passkey-remove');
+  console.log('OK First passkey registered without TOTP');
+  await session.send('WebAuthn.removeVirtualAuthenticator', first);
+  await addAuthenticator();
+  const disableJsonHelpers = () => {
+    delete PublicKeyCredential.parseCreationOptionsFromJSON;
+    delete PublicKeyCredential.parseRequestOptionsFromJSON;
+    delete PublicKeyCredential.prototype.toJSON;
+  };
+  await page.evaluate(disableJsonHelpers);
+  await page.fill('#passkey-label', 'Second key');
+  await page.click('#passkey-add');
+  await page.waitForFunction(() => document.querySelectorAll('.passkey-remove').length === 2);
+  await page.locator('.passkey-remove').first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.passkey-remove').length === 1);
+  assert.match(await page.textContent('.formcontent'), /Second key/);
+  console.log('OK Removing one of two passkeys keeps the other');
+  const redirect = 'https://client.example.test/callback';
+  const client = await fetch(origin + '/oauth/register', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({redirect_uris: [redirect], client_name: 'Passkey agent'})
+  });
+  const verifier = crypto.randomBytes(32).toString('base64url');
+  const oauth = {
+    response_type: 'code', client_id: (await client.json()).client_id, redirect_uri: redirect,
+    code_challenge_method: 'S256', scope: 'mail.read', state: 'test',
+    code_challenge: crypto.createHash('sha256').update(verifier).digest('base64url')
+  };
+  async function pair() {
+    const response = await fetch(origin + '/oauth/authorize?' + new URLSearchParams(oauth), {redirect: 'manual'});
+    return new URL(response.headers.get('location')).search;
+  }
+  const link = '/' + await pair();
+  assert.equal((await context.request.get(origin + link)).status(), 403);
+  await login(link);
+  await page.waitForSelector('#passkey-login');
+  assert.match(await page.textContent('#passkey-login'), /Use a passkey|Użyj klucza dostępu/);
+  assert.equal(await page.locator('[name=_code_2FA]').count(), 0);
+  const post = (operation, fields = {}) => page.evaluate(async ({endpoint, operation, fields}) => {
+    const response = await fetch(endpoint, {method: 'POST', body: new URLSearchParams({
+      _token: rcmail.env.request_token, operation, ...fields
+    })});
+    return {status: response.status, data: await response.json().catch(() => null)};
+  }, {endpoint, operation, fields});
+  assert.equal((await post('create')).status, 403);
+  assert.equal((await post('remove')).status, 403);
+  assert.equal((await context.request.get(origin + '/?_task=mail')).status(), 403);
+  assert.equal((await context.request.get(origin + link)).status(), 403);
+  const options = (await post('get')).data;
+  assert.equal(options.userVerification, 'required');
+  const credential = await page.evaluate(async options => JSON.stringify(await navigator.credentials.get({
+    publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options)
+  })), options);
+  const invalid = JSON.parse(credential);
+  invalid.response.signature = 'AA';
+  assert.equal((await post('verify', {credential: JSON.stringify(invalid)})).status, 400);
+  assert.equal((await post('verify', {credential})).status, 400);
+  assert.equal((await context.request.get(origin + link)).status(), 403);
+  console.log('OK Pending login blocks mailbox, enrollment, removal, consent and replay');
+  await page.click('#passkey-login');
+  await page.waitForSelector('button[value=approve]');
+  const consent = await context.request.post(page.url(), {
+    form: {_decision: 'approve', _user_code: await page.inputValue('[name=_user_code]'),
+      _token: await page.inputValue('form:has([name=_user_code]) [name=_token]')}, maxRedirects: 0
+  });
+  const callback = new URL(consent.headers().location);
+  assert.equal(callback.origin + callback.pathname, redirect);
+  const exchange = await fetch(origin + '/oauth/token', {method: 'POST', body: new URLSearchParams({
+    grant_type: 'authorization_code', client_id: oauth.client_id, redirect_uri: redirect,
+    code: callback.searchParams.get('code'), code_verifier: verifier
+  })});
+  const token = (await exchange.json()).access_token;
+  assert.ok(token);
+  const rpc = () => fetch(origin + '/mcp', {
+    method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+    body: JSON.stringify({jsonrpc: '2.0', id: 1, method: 'tools/list'})
+  });
+  assert.equal((await rpc()).status, 200);
+  console.log('OK Passkey-only sign-in resumes consent, OAuth and MCP');
+  await page.goto(settings);
+  await page.click('[id="2FA_setup_fields"]');
+  const recovery = await page.locator('[name="2FA_recovery_codes[]"]').first().inputValue();
+  const secret = await page.inputValue('[id="2FA_secret"]');
+  function totp() {
+    const bits = [...secret].map(ch => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(ch).toString(2).padStart(5, '0')).join('');
+    const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+    const time = Buffer.alloc(8);
+    time.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000)));
+    const mac = crypto.createHmac('sha1', key).update(time).digest();
+    return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+  }
+  await page.fill('[id="2FA_code_to_check"]', totp());
+  await page.click('[id="2FA_check_code"]');
+  await page.locator('#twofactor_gauthenticator-form input[onclick*="gauthenticator-save"]').click();
+  await page.waitForSelector('[id="2FA_change_secret"]');
+  assert.ok(await page.isChecked('[id="2FA_activate"]'));
+  await login();
+  await page.waitForSelector('#passkey-login');
+  await page.evaluate(disableJsonHelpers);
+  await page.click('#passkey-login');
+  await page.waitForSelector('#messagelist', {state: 'attached'});
+  console.log('OK Passkey sign-in without native JSON helpers alongside TOTP');
+  await login('/' + await pair());
+  await page.waitForSelector('#passkey-login');
+  await page.fill('[name=_code_2FA]', totp());
+  await page.press('[name=_code_2FA]', 'Enter');
+  await page.waitForSelector('button[value=approve]');
+  console.log('OK TOTP alternative resumes MCP consent');
+  await login();
+  await page.fill('[name=_code_2FA]', recovery);
+  await page.press('[name=_code_2FA]', 'Enter');
+  await page.waitForSelector('#messagelist', {state: 'attached'});
+  await page.goto(settings);
+  assert.ok(!(await page.locator('[name="2FA_recovery_codes[]"]').evaluateAll(inputs => inputs.map(i => i.value))).includes(recovery));
+  console.log('OK Recovery code consumed');
+  await page.uncheck('[id="2FA_activate"]');
+  await page.locator('#twofactor_gauthenticator-form input[onclick*="gauthenticator-save"]').click();
+  await page.waitForSelector('.passkey-remove');
+  assert.equal(await page.isChecked('[id="2FA_activate"]'), false);
+  assert.equal((await rpc()).status, 200);
+  await page.click('.passkey-remove');
+  await page.waitForSelector('.passkey-remove', {state: 'detached'});
+  assert.equal((await rpc()).status, 401);
+  console.log('OK Removing the final factor suspends MCP');
+  assert.deepEqual(errors, []);
+}
+
+(async () => {
+  const browser = await chromium.launch({executablePath: process.env.BROWSER_PATH || '/usr/bin/google-chrome'});
+  try {
+    await test(browser);
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -33,7 +33,7 @@ This fork adapts [MCPcube](https://github.com/imrasalghul/mcpcube) by [Ra's al G
 
 Roundcube handles the mailbox password and the second factor. A user who opens an authorization link while signed out returns to the consent screen after login. A signed-in user can approve access from a session already verified by `twofactor_gauthenticator`. The plugin's trusted-device policy still applies. Accounts without 2FA can use regular webmail.
 
-MCPcube checks the active account and the two login timestamps recorded by `twofactor_gauthenticator` in the current session. It also checks the plugin's user policy through `__pluginAllowedByConfig()`. Verify this contract when updating the 2FA plugin.
+MCPcube checks the active account and the two login timestamps recorded by `twofactor_gauthenticator` in the current session. It also checks the plugin's user policy through `__pluginAllowedByConfig()`. With the passkey extension, `hasActiveFactor()` accepts a registered passkey or active TOTP. Earlier plugin versions use the TOTP activation flag. After first enrollment, sign in again before pairing. Verify this contract when updating the 2FA plugin.
 
 The user reviews the requested scopes and explicitly approves or denies the agent. The MCP client receives a bearer token. MCPcube encrypts a copy of the session's IMAP password in the Roundcube database using a separate key. Each tool request reconnects to the configured mailbox. Use a separate HTTP client for MCP requests so browser cookies stay in the browser.
 
@@ -112,3 +112,13 @@ MCPcube is released under the [MIT License](LICENSE).
 ## Attribution
 
 MCPcube uses [nikic/php-parser](https://github.com/nikic/PHP-Parser) for AST parsing.
+
+### Passkey integration test
+
+Install the locked Composer dependencies in both plugins. The browser test requires Node.js, `playwright-core` and Chrome. Set `BROWSER_PATH` if Chrome is outside `/usr/bin/google-chrome`.
+
+```sh
+sh tests/imap_smoke.sh /path/to/roundcube/plugins/twofactor_gauthenticator --passkey
+```
+
+This variant exposes the disposable test webmail on a random loopback port. Chrome uses virtual WebAuthn authenticators. The test covers enrollment, multiple passkeys, rejection of an unexpected origin and replayed responses, access restrictions before 2FA, OAuth consent, TOTP, recovery codes and MCP suspension after removing the last factor.
