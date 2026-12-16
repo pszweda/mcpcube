@@ -22,6 +22,7 @@ final class mcpcube_settings
             'codex' => ['Codex (ChatGPT)', "codex mcp add mcpcube --url $url",
                 'codex mcp login mcpcube' . ($read ? ' --scopes ' . implode(',', $read) : ''),
                 'https://developers.openai.com/codex/mcp/'],
+            'chatgpt' => ['ChatGPT', $url, null, 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt'],
             'claude' => ['Claude Code', "claude mcp add --transport http --scope user mcpcube $url",
                 'claude mcp login mcpcube', 'https://code.claude.com/docs/en/mcp'],
             'gemini' => ['Google Gemini CLI', "gemini mcp add --transport http --scope user mcpcube $url",
@@ -109,28 +110,41 @@ final class mcpcube_settings
         </div>
         <?php foreach ($clients as $id => [$name, $add, $login, $docs]): ?>
           <div class="mcp-panel" id="mcp-<?= $id ?>" <?= $id === 'codex' ? '' : 'hidden' ?>>
-            <?php if ($id === 'codex'): ?>
-              <p><?= $t('codexaccount') ?></p>
+            <?php if ($id === 'chatgpt'): ?>
+              <p><?= $t('chatgptintro') ?></p>
+              <ol>
+                <li><a href="https://chatgpt.com/plugins" target="_blank" rel="noopener noreferrer"><?= $t('chatgptopen') ?> ↗</a>
+                  <?= $t('chatgptadd') ?>
+                </li>
+                <li><?= $t('chatgpturl') ?><?= $command($add) ?></li>
+                <li><?= $t('chatgptauth') ?></li>
+                <li><?= $t('consent') ?></li>
+                <li><?= $t('chatgpttry') ?><div class="mcp-example"><?= $t('chatgptexample') ?></div></li>
+              </ol>
+            <?php else: ?>
+              <?php if ($id === 'codex'): ?>
+                <p><?= $t('codexaccount') ?></p>
+              <?php endif ?>
+              <ol>
+                <li><?= $t('add') ?><?= $command($add) ?>
+                  <div class="mcp-hint"><?= $t('visibility') ?></div>
+                </li>
+                <li><?= $t($id . 'login') ?><?= $command($login) ?>
+                  <?php if ($id === 'codex' && count($read) === 3): ?>
+                    <div class="mcp-hint"><?= $t('codexextra') ?></div>
+                  <?php endif ?>
+                  <?php if ($id === 'codex' && $additional): ?>
+                    <details class="mcp-extra">
+                      <summary><?= $t('extended') ?></summary>
+                      <p><?= $t('extendedhelp') ?></p>
+                      <?= $command('codex mcp login mcpcube --scopes ' . implode(',', array_merge($read, $additional))) ?>
+                    </details>
+                  <?php endif ?>
+                </li>
+                <li><?= $t('consent') ?></li>
+                <li><?= $t('try') ?><div class="mcp-example"><?= $t('example') ?></div></li>
+              </ol>
             <?php endif ?>
-            <ol>
-              <li><?= $t('add') ?><?= $command($add) ?>
-                <div class="mcp-hint"><?= $t('visibility') ?></div>
-              </li>
-              <li><?= $t($id . 'login') ?><?= $command($login) ?>
-                <?php if ($id === 'codex' && count($read) === 3): ?>
-                  <div class="mcp-hint"><?= $t('codexextra') ?></div>
-                <?php endif ?>
-                <?php if ($id === 'codex' && $additional): ?>
-                  <details class="mcp-extra">
-                    <summary><?= $t('extended') ?></summary>
-                    <p><?= $t('extendedhelp') ?></p>
-                    <?= $command('codex mcp login mcpcube --scopes ' . implode(',', array_merge($read, $additional))) ?>
-                  </details>
-                <?php endif ?>
-              </li>
-              <li><?= $t('consent') ?></li>
-              <li><?= $t('try') ?><div class="mcp-example"><?= $t('example') ?></div></li>
-            </ol>
             <a href="<?= $docs ?>" target="_blank" rel="noopener noreferrer"><?= $t('docs', $name) ?> ↗</a>
           </div>
         <?php endforeach ?>

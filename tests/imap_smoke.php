@@ -189,6 +189,7 @@ check($db->query("SELECT count(*) FROM mcpcube_device_codes WHERE status='denied
     && $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 1, 'Denied request has no token');
 [, $agents] = request('/?_task=settings&_action=plugin.mcpcube-agents');
 check(str_contains($agents, 'AI assistant access') && str_contains($agents, 'Read mail folders and messages')
+    && str_contains($agents, 'Open ChatGPT Plugins') && str_contains($agents, 'https://mail.example.test/mcp')
     && !str_contains($agents, '[mcpcube.'), 'Localized English agent list after bearer request');
 [, , $back] = request('/?_task=settings&_action=plugin.mcpcube-agents-revoke', ['_id' => field($agents, '_id'), '_token' => field($agents, '_token')]);
 [, $revoked] = request(localPath($back));

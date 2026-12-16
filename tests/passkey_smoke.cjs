@@ -35,11 +35,13 @@ async function test(browser) {
   const access = page.locator('a[href*="plugin.mcpcube-agents"]').first();
   assert.equal((await access.innerText()).trim(), 'Dostęp asystentów AI');
   assert.match(await access.evaluate(node => getComputedStyle(node, '::before').maskImage), /svg/);
+  const shield = page.locator('.listing li.factor-security > a');
+  assert.match(await shield.evaluate(node => getComputedStyle(node, '::before').maskImage), /svg/);
   await access.click();
   await page.waitForSelector('.mcp-guide');
   assert.match(await page.innerText('.mcp-note'), /2FA/);
   assert.equal(await page.locator('.mcp-scroll').count(), 0);
-  assert.deepEqual(await page.locator('.mcp-tabs button').allTextContents(), ['Codex (ChatGPT)', 'Claude Code', 'Google Gemini CLI']);
+  assert.deepEqual(await page.locator('.mcp-tabs button').allTextContents(), ['Codex (ChatGPT)', 'ChatGPT', 'Claude Code', 'Google Gemini CLI']);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   for (const [client, command] of [
     ['codex', 'codex mcp login mcpcube --scopes mail.read,contacts.read,settings.read'],
@@ -54,11 +56,21 @@ async function test(browser) {
     await panel.getByText('Skopiowano', {exact: true}).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
   }
+  await page.click('[aria-controls="mcp-chatgpt"]');
+  const chat = page.locator('#mcp-chatgpt');
+  assert.equal(await chat.locator('a').first().getAttribute('href'), 'https://chatgpt.com/plugins');
+  assert.match(await chat.innerText(), /Abeon Mail[\s\S]*OAuth[\s\S]*DCR/);
+  assert.doesNotMatch(await chat.innerText(), /codex mcp|\[mcpcube\./);
+  await chat.locator('.mcp-copy').click();
+  await chat.getByText('Skopiowano', {exact: true}).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://mail.example.test/mcp');
   await page.setViewportSize({width: 390, height: 844});
   await page.reload();
+  await page.click('[aria-controls="mcp-chatgpt"]');
+  assert.ok(await chat.isVisible());
   assert.ok(await page.locator('.mcp-guide').evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.setViewportSize({width: 1280, height: 800});
-  console.log('OK Polish settings, three guides, copy buttons and mobile layout');
+  console.log('OK Polish settings, four guides, copy buttons and mobile layout');
   await page.click('.mcp-note a');
   assert.equal((await context.request.post(endpoint, {
     headers: {Origin: 'https://other.example.test'},
