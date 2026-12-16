@@ -127,6 +127,34 @@ $rpc = ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => [
 ]];
 [$status, $response] = request('/mcp', $rpc, $access, true);
 check($status === 200 && (json_decode($response, true)['result']['structuredContent']['return'][0]['subject'] ?? null) === 'MCPcube test', 'Agent reads test mailbox');
+function executeTool(string $access, string $script, ?string $denied = null): array
+{
+    [$status, $response] = request('/mcp', [
+        'jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+        'params' => ['name' => 'execute_script', 'arguments' => ['script' => $script]],
+    ], $access, true);
+    $result = json_decode($response, true)['result'] ?? [];
+    if ($denied !== null) {
+        check(!empty($result['isError']) && str_contains($response, $denied), 'Read-only grant rejects ' . $denied);
+        return [];
+    }
+    if ($status !== 200 || !isset($result['structuredContent']['return'])) {
+        throw new RuntimeException('Unexpected tool response ' . substr($response, 0, 400));
+    }
+    return $result['structuredContent']['return'];
+}
+
+foreach ([
+    'mail.write' => '$mail->createFolder("Denied")',
+    'mail.delete' => '$mail->deleteFolder("Denied")',
+    'contacts.write' => '$contacts->createContact([])',
+    'contacts.delete' => '$contacts->deleteContact("1")',
+    'settings.write' => '$identities->createIdentity([])',
+    'settings.delete' => '$identities->deleteIdentity(1)',
+] as $scope => $operation) {
+    executeTool($access, "return {$operation};", $scope);
+}
+
 $db->exec("UPDATE mcpcube_agents SET expires = '2000-01-01 00:00:00'");
 check(request('/mcp', $rpc, $access, true)[0] === 401, 'Expired bearer rejected');
 $db->prepare("UPDATE mcpcube_agents SET expires = ?")->execute([$expiry]);
@@ -151,3 +179,42 @@ check(str_contains($agents, 'AI assistant access') && str_contains($agents, 'Rea
 [, $revoked] = request(localPath($back));
 check(str_contains($revoked, 'Revoked') && !str_contains($revoked, 'name="_id"'), 'Revoked connection has no action');
 check(request('/mcp', $rpc, $access, true)[0] === 401, 'Revoked token rejected');
+
+[, , $defaultLink] = request(str_replace('&scope=mail.read', '', $authorize));
+[, $defaultConsent] = request(localPath($defaultLink));
+check(str_contains($defaultConsent, 'Read contacts') && !str_contains($defaultConsent, 'Permanently delete')
+    && !str_contains($defaultConsent, 'Send and organize'), 'Default OAuth request stays read-only');
+$fullScope = 'mail.read contacts.read settings.read mail.write contacts.write settings.write mail.delete contacts.delete settings.delete';
+[, , $fullLink] = request(str_replace('scope=mail.read', 'scope=' . urlencode($fullScope), $authorize));
+[, $fullConsent] = request(localPath($fullLink));
+check(str_contains($fullConsent, 'assistant can confirm deletion') && str_contains($fullConsent, 'Send and organize') && str_contains($fullConsent, 'Permanently delete'), 'Explicit write and delete consent');
+[, , $redirect] = request('/?_task=settings&_action=plugin.mcpcube-pair', [
+    '_token' => field($fullConsent, '_token'), '_decision' => 'approve', '_user_code' => field($fullConsent, '_user_code'),
+]);
+parse_str(parse_url($redirect, PHP_URL_QUERY), $params);
+[, $response] = request('/oauth/token', ['code' => $params['code']] + $grant);
+$fullToken = json_decode($response, true);
+check($fullToken['scope'] === $fullScope, 'All nine scopes granted only on approval');
+$full = $fullToken['access_token'];
+$folder = executeTool($full, 'return $mail->createFolder("MCPTest");');
+check($folder['status'] === 'created', 'Create test folder');
+$contact = executeTool($full, 'return $contacts->createContact(["name"=>"Test","email"=>"test@example.test"]);');
+check($contact['status'] === 'created', 'Create test contact');
+$identity = executeTool($full, 'return $identities->createIdentity(["name"=>"Second","email"=>"second@example.test"]);');
+check($identity['status'] === 'created', 'Create test identity');
+foreach ([
+    '$mail->deleteFolder("MCPTest"',
+    '$contacts->deleteContact("' . $contact['id'] . '"',
+    '$identities->deleteIdentity(' . $identity['id'],
+] as $call) {
+    $preview = executeTool($full, 'return ' . $call . ');');
+    check($preview['status'] === 'confirmation_required', 'Deletion requires confirmation');
+    $done = executeTool($full, 'return ' . $call . ', true, "' . $preview['confirmation_token'] . '");');
+    check($done['status'] === 'deleted', 'Confirmed deletion of test data');
+}
+$sent = executeTool($full, 'return $mail->sendMessage(["to"=>"test@test.local","subject"=>"Delivery test","body_text"=>"Test"]);');
+check($sent['status'] === 'sent', 'Deliver message to isolated GreenMail');
+$messages = executeTool($full, 'return $mail->listMessages("INBOX");');
+check(in_array('Delivery test', array_column($messages, 'subject'), true), 'Test recipient received the message');
+$preview = executeTool($full, 'return $mail->emptyFolder("INBOX");');
+check($preview['status'] === 'confirmation_required' && $preview['message_count'] === count($messages), 'Folder preview counts messages accurately');

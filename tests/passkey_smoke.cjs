@@ -38,6 +38,7 @@ async function test(browser) {
   await page.waitForSelector('.mcp-guide');
   assert.match(await page.innerText('.mcp-note'), /2FA/);
   assert.equal(await page.locator('.mcp-scroll').count(), 0);
+  assert.deepEqual(await page.locator('.mcp-tabs button').allTextContents(), ['Codex (ChatGPT)', 'Claude Code', 'Google Gemini CLI']);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   for (const [client, command] of [
     ['codex', 'codex mcp login mcpcube --scopes mail.read,contacts.read,settings.read'],
@@ -48,7 +49,7 @@ async function test(browser) {
     const panel = page.locator('.mcp-panel:visible');
     assert.equal(await panel.count(), 1);
     assert.ok((await panel.locator('code').first().textContent()).endsWith('https://mail.example.test/mcp'));
-    await panel.locator('.mcp-copy').last().click();
+    await panel.locator('.mcp-copy').nth(1).click();
     await panel.getByText('Skopiowano', {exact: true}).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
   }
@@ -110,7 +111,12 @@ async function test(browser) {
   }, {endpoint, operation, fields});
   assert.equal((await post('create')).status, 403);
   assert.equal((await post('remove')).status, 403);
-  assert.equal((await context.request.get(origin + '/?_task=mail')).status(), 403);
+  await page.goto(origin + '/');
+  await page.waitForSelector('#passkey-login');
+  assert.match(await page.innerText('.factor-hint'), /telefonie/);
+  assert.equal(await page.locator('#messagelist').count(), 0);
+  assert.equal((await context.request.get(origin + '/?_task=mail&_action=list&_remote=1')).status(), 403);
+  console.log('OK Returning to webmail restores the challenge without mailbox access');
   assert.equal((await context.request.get(origin + link)).status(), 403);
   const options = (await post('get')).data;
   assert.equal(options.userVerification, 'required');
@@ -147,14 +153,35 @@ async function test(browser) {
   console.log('OK Passkey-only sign-in resumes consent, OAuth and MCP');
   await page.goto(origin + '/?_task=settings&_action=plugin.mcpcube-agents');
   assert.match(await page.innerText('.mcp-scroll'), /Aktywne/);
-  assert.match(await page.innerText('.mcp-footer'), /Tylko odczyt/);
+  assert.doesNotMatch(await page.innerText('.mcp-footer'), /Tylko odczyt/);
+  await page.click('.mcp-extra summary');
+  assert.match(await page.innerText('.mcp-extra code'), /mail.write,contacts.write,settings.write,mail.delete,contacts.delete,settings.delete/);
+  assert.match(await page.innerText('.mcp-scroll'), /Odczyt folderów i wiadomości/);
+  assert.doesNotMatch(await page.innerText('.mcp-scroll'), /usuwanie/);
   await page.setViewportSize({width: 390, height: 844});
   await page.reload();
   await page.waitForSelector('.mcp-action button');
   assert.ok(await page.locator('.mcp-scroll').evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.setViewportSize({width: 1280, height: 800});
   await page.goto(settings);
+  async function captureQr() {
+    await page.evaluate(() => {
+      const original = QRCode.prototype.makeCode;
+      QRCode.prototype.makeCode = function (text) {
+        const uri = new URL(text);
+        window.qrLabel = [decodeURIComponent(uri.pathname.slice(1)), uri.searchParams.get('issuer')];
+        return original.call(this, text);
+      };
+    });
+  }
+  async function checkQr() {
+    const account = await page.getAttribute('#twofactor_gauthenticator-form', 'data-account');
+    assert.deepEqual(await page.evaluate(() => window.qrLabel), ['Abeon Mail:' + account, 'Abeon Mail']);
+  }
+  await captureQr();
   await page.click('[id="2FA_setup_fields"]');
+  await page.waitForSelector('#factor-qr img:visible, #factor-qr canvas:visible');
+  await checkQr();
   const recovery = await page.locator('[name="2FA_recovery_codes[]"]').first().inputValue();
   const secret = await page.inputValue('[id="2FA_secret"]');
   function totp() {
@@ -167,9 +194,14 @@ async function test(browser) {
   }
   await page.fill('[id="2FA_code_to_check"]', totp());
   await page.click('[id="2FA_check_code"]');
-  await page.locator('#twofactor_gauthenticator-form input[onclick*="gauthenticator-save"]').click();
+  await Promise.all([page.waitForNavigation(), page.click('#factor-save')]);
   await page.waitForSelector('[id="2FA_change_secret"]');
   assert.ok(await page.isChecked('[id="2FA_activate"]'));
+  await captureQr();
+  await page.click('[id="2FA_change_qr_code"]');
+  await checkQr();
+  assert.equal(await page.inputValue('[id="2FA_secret"]'), secret);
+  console.log('OK Abeon Mail QR label on enrollment and re-display');
   await login();
   await page.waitForSelector('#passkey-login');
   await page.evaluate(disableJsonHelpers);
@@ -178,6 +210,13 @@ async function test(browser) {
   console.log('OK Passkey sign-in without native JSON helpers alongside TOTP');
   await login('/' + await pair());
   await page.waitForSelector('#passkey-login');
+  await page.goto(origin + '/');
+  await page.waitForSelector('#passkey-login');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.credentials, 'get', {value: async () => { throw new DOMException('No key', 'NotAllowedError'); }});
+  });
+  await page.click('#passkey-login');
+  await page.waitForSelector('#passkey-error:not(:empty)');
   await page.fill('[name=_code_2FA]', totp());
   await page.press('[name=_code_2FA]', 'Enter');
   await page.waitForSelector('button[value=approve]');
@@ -189,9 +228,19 @@ async function test(browser) {
   await page.goto(settings);
   assert.ok(!(await page.locator('[name="2FA_recovery_codes[]"]').evaluateAll(inputs => inputs.map(i => i.value))).includes(recovery));
   console.log('OK Recovery code consumed');
+  await page.setViewportSize({width: 390, height: 844});
+  await page.reload();
+  await page.waitForSelector('.factor-wrap');
+  assert.ok(await page.locator('.factor-wrap').evaluate(node => node.scrollWidth <= node.clientWidth));
+  await page.setViewportSize({width: 1280, height: 800});
+  await page.reload();
   await page.uncheck('[id="2FA_activate"]');
-  await page.locator('#twofactor_gauthenticator-form input[onclick*="gauthenticator-save"]').click();
+  await Promise.all([page.waitForNavigation(), page.click('#factor-save')]);
   await page.waitForSelector('.passkey-remove');
+  assert.equal(await page.isChecked('[id="2FA_activate"]'), false);
+  await page.check('[id="2FA_activate"]');
+  await page.waitForSelector('#factor-qr img:visible, #factor-qr canvas:visible');
+  await page.click('.factor-actions [type=reset]');
   assert.equal(await page.isChecked('[id="2FA_activate"]'), false);
   assert.equal((await rpc()).status, 200);
   await page.click('.passkey-remove');

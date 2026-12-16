@@ -34,11 +34,10 @@ final class mcpcube_api_mail
         $result = [];
 
         foreach ($storage->list_folders_subscribed() as $folder) {
-            $status = $storage->folder_status($folder) ?: [];
             $result[] = [
                 'name' => $folder,
-                'unread' => (int) ($status['unseen'] ?? 0),
-                'total' => (int) ($status['messages'] ?? 0),
+                'unread' => (int) $storage->count($folder, 'UNSEEN'),
+                'total' => (int) $storage->count($folder, 'ALL'),
                 'delimiter' => $delimiter,
             ];
         }
@@ -190,28 +189,13 @@ final class mcpcube_api_mail
         if (!empty($message['references'])) {
             $headers['References'] = (string) $message['references'];
         }
-        $mime->headers($headers);
-
-        $recipients = [$to];
-        if (!empty($message['cc'])) {
-            $recipients[] = (string) $message['cc'];
-        }
         if (!empty($message['bcc'])) {
-            $recipients[] = (string) $message['bcc'];
+            $headers['Bcc'] = (string) $message['bcc'];
         }
-
-        if (!$rcmail->smtp_init(true)) {
-            throw new mcpcube_tool_error('Could not initialize the SMTP connection.');
-        }
-
-        $headerText = $mime->txtHeaders();
-        $bodyText = $mime->get();
-        $sent = $rcmail->smtp->send_mail($from, $recipients, $headerText, $bodyText);
-        $response = $rcmail->smtp->get_response();
-        $rcmail->smtp->reset();
-
-        if (!$sent) {
-            throw new mcpcube_tool_error('The mail server rejected the message: ' . implode(' ', (array) $response));
+        $mime->headers($headers);
+        $error = null;
+        if (!$rcmail->deliver_message($mime, $from, $to, $error)) {
+            throw new mcpcube_tool_error('Could not send the message through Roundcube.');
         }
 
         return ['status' => 'sent', 'to' => $to, 'subject' => $subject, 'message_id' => $headers['Message-ID']];
@@ -318,8 +302,7 @@ final class mcpcube_api_mail
     {
         $this->require_scope('mail.delete');
         $storage = $this->ctx->rcmail()->get_storage();
-        $status = $storage->folder_status($folder) ?: [];
-        $count = (int) ($status['messages'] ?? 0);
+        $count = (int) $storage->count($folder, 'ALL');
         $op = 'empty_folder';
 
         if (!$confirm) {

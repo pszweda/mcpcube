@@ -430,11 +430,13 @@ final class mcpcube_device_flow
         }
 
         $scopeItems = '';
+        $canDelete = false;
         foreach (explode(',', (string) $row['requested_scopes']) as $scope) {
             $scope = trim($scope);
             if ($scope === '') {
                 continue;
             }
+            $canDelete = $canDelete || str_ends_with($scope, '.delete');
             $scopeItems .= html::tag('li', [], html::quote(self::text($scope)));
         }
 
@@ -448,6 +450,7 @@ final class mcpcube_device_flow
         $body = html::tag('h2', [], html::quote(self::text('authorize')))
             . html::p([], html::quote(sprintf(self::text('request'), $row['client_label'], $rcmail->user->get_username())))
             . html::tag('ul', [], $scopeItems)
+            . ($canDelete ? html::p(['class' => 'alert alert-warning'], html::quote(self::text('deletewarning'))) : '')
             . html::p([], html::quote(sprintf(self::text('until'), $rcmail->format_date(
                 new DateTimeImmutable('@' . (time() + self::tokenLifetime($row))), 'Y-m-d H:i T'
             ))))

@@ -13,15 +13,18 @@ final class mcpcube_settings
         $url = preg_match('~^https://[a-z0-9.-]+(:[0-9]+)?$~iD', $origin) ? $origin . '/mcp' : '';
         $scopes = (array) $app->config->get('mcpcube_available_scopes', []);
         $read = array_intersect(['mail.read', 'contacts.read', 'settings.read'], $scopes);
+        $additional = array_intersect([
+            'mail.write', 'contacts.write', 'settings.write', 'mail.delete', 'contacts.delete', 'settings.delete',
+        ], $scopes);
         $readOnly = $read && !array_diff($scopes, $read);
         $minutes = mcpcube_device_flow::oauthLifetime() / 60;
         $clients = [
-            'codex' => ['Codex', "codex mcp add mcpcube --url $url",
+            'codex' => ['Codex (ChatGPT)', "codex mcp add mcpcube --url $url",
                 'codex mcp login mcpcube' . ($read ? ' --scopes ' . implode(',', $read) : ''),
                 'https://developers.openai.com/codex/mcp/'],
             'claude' => ['Claude Code', "claude mcp add --transport http --scope user mcpcube $url",
                 'claude mcp login mcpcube', 'https://code.claude.com/docs/en/mcp'],
-            'gemini' => ['Gemini CLI', "gemini mcp add --transport http --scope user mcpcube $url",
+            'gemini' => ['Google Gemini CLI', "gemini mcp add --transport http --scope user mcpcube $url",
                 '/mcp auth mcpcube', 'https://geminicli.com/docs/tools/mcp-server/'],
         ];
         $command = static fn (string $text): string => html::div(['class' => 'mcp-command'],
@@ -91,6 +94,9 @@ final class mcpcube_settings
         </div>
         <?php foreach ($clients as $id => [$name, $add, $login, $docs]): ?>
           <div class="mcp-panel" id="mcp-<?= $id ?>" <?= $id === 'codex' ? '' : 'hidden' ?>>
+            <?php if ($id === 'codex'): ?>
+              <p><?= $t('codexaccount') ?></p>
+            <?php endif ?>
             <ol>
               <li><?= $t('add') ?><?= $command($add) ?>
                 <div class="mcp-hint"><?= $t('visibility') ?></div>
@@ -98,6 +104,13 @@ final class mcpcube_settings
               <li><?= $t($id . 'login') ?><?= $command($login) ?>
                 <?php if ($id === 'codex' && count($read) === 3): ?>
                   <div class="mcp-hint"><?= $t('codexextra') ?></div>
+                <?php endif ?>
+                <?php if ($id === 'codex' && $additional): ?>
+                  <details class="mcp-extra">
+                    <summary><?= $t('extended') ?></summary>
+                    <p><?= $t('extendedhelp') ?></p>
+                    <?= $command('codex mcp login mcpcube --scopes ' . implode(',', array_merge($read, $additional))) ?>
+                  </details>
                 <?php endif ?>
               </li>
               <li><?= $t('consent') ?></li>

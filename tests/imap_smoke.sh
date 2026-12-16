@@ -40,6 +40,9 @@ cat > config/config.inc.php <<'PHP'
 <?php
 $config['db_dsnw'] = 'sqlite:////tmp/mcp-test.db';
 $config['imap_host'] = 'ssl://127.0.0.1:3993';
+$config['smtp_host'] = '127.0.0.1:3025';
+$config['smtp_user'] = '';
+$config['smtp_pass'] = '';
 $config['imap_conn_options'] = ['ssl' => ['cafile' => '/tmp/cert.pem']];
 $config['des_key'] = getenv('TEST_SESSION_KEY');
 $config['plugins'] = ['twofactor_gauthenticator', 'mcpcube'];
@@ -51,8 +54,7 @@ cat > plugins/mcpcube/config.inc.php <<'PHP'
 <?php
 $config['mcpcube_public_url'] = 'https://mail.example.test';
 $config['mcpcube_encryption_key'] = getenv('TEST_AGENT_KEY');
-$config['mcpcube_available_scopes'] = ['mail.read', 'contacts.read', 'settings.read'];
-$config['mcpcube_default_scopes'] = $config['mcpcube_available_scopes'];
+$config['mcpcube_default_scopes'] = ['mail.read', 'contacts.read', 'settings.read'];
 PHP
 export TEST_SESSION_KEY=$(php -r 'echo bin2hex(random_bytes(12));')
 export TEST_AGENT_KEY=$(php -r 'echo base64_encode(random_bytes(32));')

@@ -73,3 +73,6 @@
   .mcp-tabs button { flex: 1; padding: .55rem .2rem; }
   .mcp-panel ol { padding-left: 1.1rem; }
 }
+.mcp-extra { margin-top: .65rem; }
+.mcp-extra summary { color: var(--mcp-accent); cursor: pointer; }
+.mcp-extra p { margin: .5rem 0; }

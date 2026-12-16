@@ -71,7 +71,7 @@ Enable `mcpcube` after `twofactor_gauthenticator` in Roundcube's plugin list. Se
 
 ## MCP connection
 
-Open **Settings → AI assistant access** (**Ustawienia → Dostęp asystentów AI** in Polish) for setup commands for Codex, Claude Code and Gemini CLI. Include the `assets`, `localization` and `lib` directories when packaging the plugin. The guide uses the configured public URL, OAuth lifetime and available scopes.
+Open **Settings → AI assistant access** (**Ustawienia → Dostęp asystentów AI** in Polish) for setup commands for Codex, Claude Code and Gemini CLI. Include the `assets`, `localization` and `lib` directories when packaging the plugin. The guide uses the configured public URL, OAuth lifetime and available scopes. The Codex guide separates its read-only login command from the optional command for additional permissions. Changing the available scopes does not expand existing grants. Use a new OAuth login to approve a different set of scopes.
 
 Configure an MCP client with the Streamable HTTP endpoint.
 
@@ -95,7 +95,7 @@ The default grant includes `mail.read contacts.read settings.read`. To allow onl
 
 MCPcube requires HTTPS, exact redirect URI matching, PKCE `S256`, and encrypted credential storage. The executable MCP interface parses a restricted PHP subset into an allow-listed AST and evaluates it with a constrained interpreter; arbitrary PHP execution, includes, functions, classes, and dynamic method names are rejected.
 
-Every destructive operation requires a separate confirmation call with an operation-bound HMAC token that expires after five minutes. Agent access can be revoked from **Settings → AI assistant access**.
+Deletion requires a preview followed by the operation-bound confirmation token, which expires after five minutes. The assistant can supply this token itself without a separate human confirmation. Agent access can be revoked from **Settings → AI assistant access**.
 
 ## Integration tests
 
