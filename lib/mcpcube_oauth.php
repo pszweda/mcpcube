@@ -25,7 +25,7 @@ final class mcpcube_oauth
             'token_endpoint' => $base . '/oauth/token',
             'registration_endpoint' => $base . '/oauth/register',
             'response_types_supported' => ['code'],
-            'grant_types_supported' => ['authorization_code'],
+            'grant_types_supported' => ['authorization_code', 'refresh_token'],
             'code_challenge_methods_supported' => ['S256'],
             'token_endpoint_auth_methods_supported' => ['none'],
             'scopes_supported' => (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []),
@@ -58,7 +58,7 @@ final class mcpcube_oauth
         $result = $db->query("INSERT INTO {$table} (`client_id`, `client_name`, `redirect_uris`, `created`) VALUES (?, ?, ?, " . $db->now() . ')',
             $client, mb_substr((string) ($body['client_name'] ?? 'MCP client'), 0, 120), json_encode(array_values($uris)));
         if ($db->is_error($result)) self::json(['error' => 'invalid_client_metadata'], 400);
-        self::json(['client_id' => $client, 'client_name' => (string) ($body['client_name'] ?? 'MCP client'), 'redirect_uris' => array_values($uris), 'token_endpoint_auth_method' => 'none'], 201);
+        self::json(['client_id' => $client, 'client_name' => (string) ($body['client_name'] ?? 'MCP client'), 'redirect_uris' => array_values($uris), 'token_endpoint_auth_method' => 'none', 'grant_types' => ['authorization_code', 'refresh_token']], 201);
     }
 
     public static function authorize(): void
@@ -105,6 +105,9 @@ final class mcpcube_oauth
         $grant = (string) ($input['grant_type'] ?? '');
         $db = rcmail::get_instance()->get_dbh();
         $table = $db->table_name('mcpcube_oauth_codes', true);
+        if ($grant === 'refresh_token') {
+            self::refresh($input);
+        }
         if ($grant === 'authorization_code') {
             $code = (string) ($input['code'] ?? '');
             $verifier = $input['code_verifier'] ?? null;
@@ -118,9 +121,84 @@ final class mcpcube_oauth
             if ($db->affected_rows() !== 1) self::json(['error' => 'invalid_grant'], 400);
             $access = mcpcube_crypto::decrypt_secret((string) $row['access_ciphertext'], 'oauth-access:' . $row['request_id'], mcpcube_crypto::config_key());
             if (!is_string($access)) self::json(['error' => 'server_error'], 500);
-            self::json(['access_token' => $access, 'token_type' => 'Bearer', 'expires_in' => (int) $row['access_expires'], 'scope' => str_replace(',', ' ', (string) $row['scope'])]);
+            $agents = $db->table_name('mcpcube_agents', true);
+            $result = $db->query("SELECT * FROM {$agents} WHERE token_hash = ? AND revoked IS NULL AND expires > " . $db->now(),
+                mcpcube_crypto::hash_token($access));
+            $agent = $db->fetch_assoc($result);
+            if (!$agent) self::json(['error' => 'invalid_grant'], 400);
+            self::issue($agent, $row['client_id'], $access);
         }
         self::json(['error' => 'unsupported_grant_type'], 400);
+    }
+
+    private static function context(string $client): string
+    {
+        $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url'), '/');
+        return 'oauth-refresh:' . $base . '/mcp:' . $client;
+    }
+
+    private static function issue(array $agent, string $client, string $access): never
+    {
+        $expiry = strtotime($agent['expires'] . ' UTC');
+        $deadline = explode('.', $access, 2)[1] ?? null;
+        $seconds = min($expiry, (int) ($deadline ?? $expiry)) - time();
+        if ($seconds <= 0) self::json(['error' => 'invalid_grant'], 400);
+
+        $body = [
+            'access_token' => $access,
+            'token_type' => 'Bearer',
+            'expires_in' => $seconds,
+            'scope' => str_replace(',', ' ', $agent['scopes']),
+        ];
+        if ($deadline !== null) {
+            $wrapped = mcpcube_crypto::encrypt_secret(
+                $agent['credential_key'] . ':' . mcpcube_crypto::hash_token($access),
+                self::context($client), mcpcube_crypto::config_key()
+            );
+            $body['refresh_token'] = 'mcpcube_rt_' . rtrim(strtr($wrapped, '+/', '-_'), '=');
+        }
+        self::json($body);
+    }
+
+    private static function refresh(array $input): never
+    {
+        $client = $input['client_id'] ?? '';
+        $token = $input['refresh_token'] ?? '';
+        if (!is_string($client) || $client === '' || !is_string($token)
+            || !preg_match('/^mcpcube_rt_([A-Za-z0-9_-]{1,256})$/D', $token, $parts)) {
+            self::json(['error' => 'invalid_grant'], 400);
+        }
+        $payload = mcpcube_crypto::decrypt_secret(strtr($parts[1], '-_', '+/'),
+            self::context($client), mcpcube_crypto::config_key());
+        if ($payload === null) self::json(['error' => 'invalid_grant'], 400);
+        [$key, $hash] = explode(':', $payload, 2);
+        $app = rcmail::get_instance();
+        $db = $app->get_dbh();
+        $table = $db->table_name('mcpcube_agents', true);
+        $result = $db->query("SELECT * FROM {$table} WHERE credential_key = ? AND revoked IS NULL AND expires > " . $db->now(), $key);
+        $agent = $db->fetch_assoc($result);
+        if (!$agent) self::json(['error' => 'invalid_grant'], 400);
+
+        $resource = rtrim((string) $app->config->get('mcpcube_public_url'), '/') . '/mcp';
+        if (isset($input['resource']) && $input['resource'] !== $resource) {
+            self::json(['error' => 'invalid_target'], 400);
+        }
+        $scopes = explode(',', $agent['scopes']);
+        $requested = preg_split('/\s+/', trim((string) ($input['scope'] ?? '')), -1, PREG_SPLIT_NO_EMPTY);
+        if ($requested && (array_diff($requested, $scopes) || array_diff($scopes, $requested))) {
+            self::json(['error' => 'invalid_scope'], 400);
+        }
+
+        $end = min(strtotime($agent['expires'] . ' UTC'), time() + mcpcube_grant::accessLifetime());
+        $access = mcpcube_crypto::random_bearer_token() . '.' . $end;
+        $update = $db->query("UPDATE {$table} SET token_hash = ? WHERE credential_key = ? AND token_hash = ?"
+            . ' AND revoked IS NULL AND expires > ' . $db->now(), mcpcube_crypto::hash_token($access), $key, $hash);
+        if ($db->is_error($update)) self::json(['error' => 'server_error'], 500);
+        if ($db->affected_rows($update) !== 1) {
+            $db->query("UPDATE {$table} SET revoked = " . $db->now() . " WHERE credential_key = ? AND revoked IS NULL", $key);
+            self::json(['error' => 'invalid_grant'], 400);
+        }
+        self::issue($agent, $client, $access);
     }
 
     public static function challenge(string $verifier): string

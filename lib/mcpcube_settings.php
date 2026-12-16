@@ -17,7 +17,7 @@ final class mcpcube_settings
             'mail.write', 'contacts.write', 'settings.write', 'mail.delete', 'contacts.delete', 'settings.delete',
         ], $scopes);
         $readOnly = $read && !array_diff($scopes, $read);
-        $minutes = mcpcube_device_flow::oauthLifetime() / 60;
+        $terms = mcpcube_grant::terms(time());
         $clients = [
             'codex' => ['Codex (ChatGPT)', "codex mcp add mcpcube --url $url",
                 'codex mcp login mcpcube' . ($read ? ' --scopes ' . implode(',', $read) : ''),
@@ -64,7 +64,22 @@ final class mcpcube_settings
                   <td data-label="<?= $t('agent') ?>"><?= html::quote($agent['label']) ?></td>
                   <td data-label="<?= $t('scopes') ?>"><span><?= implode('<br>', array_map($t, explode(',', $agent['scopes']))) ?></span></td>
                   <td data-label="<?= $t('authorized') ?>"><?= $date($agent['created']) ?></td>
-                  <td data-label="<?= $t('expires') ?>"><?= $date($agent['expires']) ?></td>
+                  <td data-label="<?= $t('expires') ?>">
+                    <div>
+                      <?= $date($agent['expires']) ?>
+                      <?php if ($status === 'active' && count($choices = mcpcube_grant::editableTerms($agent)) > 1): ?>
+                        <details class="mcp-edit">
+                          <summary><?= $t('edit') ?></summary>
+                          <form method="post" action="<?= html::quote($app->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-agents-term'])) ?>">
+                            <input type="hidden" name="_token" value="<?= html::quote($app->get_request_token()) ?>">
+                            <input type="hidden" name="_id" value="<?= (int) $agent['id'] ?>">
+                            <?= mcpcube_grant::selector($choices, strtotime($agent['expires'] . ' UTC'), true) ?>
+                            <button type="submit" class="btn btn-primary btn-sm"><?= $t('save') ?></button>
+                          </form>
+                        </details>
+                      <?php endif ?>
+                    </div>
+                  </td>
                   <td data-label="<?= $t('lastused') ?>"><?= $agent['last_used'] ? $date($agent['last_used']) : $t('never') ?></td>
                   <td data-label="<?= $t('status') ?>"><?= $t($status) ?></td>
                   <td class="mcp-action">
@@ -121,7 +136,7 @@ final class mcpcube_settings
         <?php endforeach ?>
         <div class="mcp-footer">
           <?php if ($readOnly): ?><strong><?= $t('readonly') ?></strong> · <?php endif ?>
-          <?= $t('lifetime', (string) $minutes) ?>. <?= $t('renew') ?>
+          <?php if (count($terms) > 1): ?><?= $t('lifetime') ?><?php endif ?> <?= $t('renew') ?>
         </div>
       </section>
     <?php endif ?>

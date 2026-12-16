@@ -10,6 +10,7 @@ require_once __DIR__ . '/lib/mcpcube_crypto.php';
 require_once __DIR__ . '/lib/mcpcube_mcp_protocol.php';
 require_once __DIR__ . '/lib/mcpcube_auth_context.php';
 require_once __DIR__ . '/lib/mcpcube_session.php';
+require_once __DIR__ . '/lib/mcpcube_grant.php';
 require_once __DIR__ . '/lib/mcpcube_device_flow.php';
 require_once __DIR__ . '/lib/mcpcube_oauth.php';
 require_once __DIR__ . '/lib/mcpcube_sandbox.php';
@@ -24,6 +25,7 @@ class mcpcube extends rcube_plugin
     private const MCP_ACTION = 'plugin.mcpcube';
     private const PAIR_ACTION = 'plugin.mcpcube-pair';
     private const AGENTS_ACTION = 'plugin.mcpcube-agents';
+    private const TERM_ACTION = 'plugin.mcpcube-agents-term';
     private const AGENTS_REVOKE_ACTION = 'plugin.mcpcube-agents-revoke';
     private const OAUTH_TOKEN_ACTION = 'plugin.mcpcube-oauth-token';
     private const OAUTH_AUTHORIZE_ACTION = 'plugin.mcpcube-oauth-authorize';
@@ -35,6 +37,7 @@ class mcpcube extends rcube_plugin
         $this->load_config('config.inc.php');
         if (rcmail::get_instance()->task === 'settings') {
             $this->add_texts('localization/');
+            $this->include_stylesheet('assets/access.css');
         }
 
         // Unauthenticated JSON API, reachable under task=login exactly like
@@ -58,6 +61,7 @@ class mcpcube extends rcube_plugin
         // normal auth wall requires a real login first.
         $this->register_action(self::PAIR_ACTION, [$this, 'pair']);
         $this->register_action(self::AGENTS_ACTION, [$this, 'agentsSettings']);
+        $this->register_action(self::TERM_ACTION, [$this, 'changeTerm']);
         $this->register_action(self::AGENTS_REVOKE_ACTION, [$this, 'revokeAgent']);
 
         $this->add_hook('settings_actions', [$this, 'settingsActions']);
@@ -108,6 +112,7 @@ class mcpcube extends rcube_plugin
         $args['actions'][] = [
             'action' => self::AGENTS_ACTION,
             'type' => 'link',
+            'class' => 'mcpcube-access',
             'label' => 'mcpcube.module',
             'title' => 'mcpcube.module',
         ];
@@ -336,11 +341,11 @@ class mcpcube extends rcube_plugin
     public function agentsSettings(): void
     {
         $rcmail = rcmail::get_instance();
-        if (isset($_SESSION['mcpcube_revoke_result'])) {
-            $success = $_SESSION['mcpcube_revoke_result'];
-            $rcmail->session->remove('mcpcube_revoke_result');
+        if (isset($_SESSION['mcpcube_action_result'])) {
+            [$message, $success] = $_SESSION['mcpcube_action_result'];
+            $rcmail->session->remove('mcpcube_action_result');
             $rcmail->output->show_message(
-                $this->gettext($success ? 'revokednotice' : 'revokeerror'),
+                $this->gettext($message),
                 $success ? 'confirmation' : 'error'
             );
         }
@@ -375,7 +380,17 @@ class mcpcube extends rcube_plugin
         return mcpcube_settings::render($agents, true);
     }
 
+    public function changeTerm(): void
+    {
+        $this->updateAgent(true);
+    }
+
     public function revokeAgent(): void
+    {
+        $this->updateAgent(false);
+    }
+
+    private function updateAgent(bool $changeTerm): void
     {
         mcpcube_session::requireVerified();
         $rcmail = rcmail::get_instance();
@@ -389,13 +404,28 @@ class mcpcube extends rcube_plugin
         $id = (int) rcube_utils::get_input_value('_id', rcube_utils::INPUT_POST);
         $db = $rcmail->get_dbh();
         $table = $db->table_name('mcpcube_agents', true);
-        $result = $db->query(
-            "UPDATE {$table} SET `revoked` = " . $db->now() . ' WHERE `id` = ? AND `user_id` = ? AND `revoked` IS NULL',
-            $id,
-            (int) $rcmail->user->ID
-        );
+        $user = (int) $rcmail->user->ID;
+        $active = 'id = ? AND user_id = ? AND revoked IS NULL AND expires > ' . $db->now();
+        $success = false;
+        if ($changeTerm) {
+            $agent = $db->fetch_assoc($db->query("SELECT created, expires FROM {$table} WHERE {$active}", $id, $user));
+            $months = $_POST['_months'] ?? null;
+            if ($agent && is_string($months)) {
+                $terms = mcpcube_grant::editableTerms($agent);
+                if (isset($terms[$months])) {
+                    $result = $db->query("UPDATE {$table} SET expires = ? WHERE {$active} AND expires = ?",
+                        gmdate('Y-m-d H:i:s', $terms[$months]), $id, $user, $agent['expires']);
+                    $success = !$db->is_error($result) && $db->affected_rows($result) === 1;
+                }
+            }
+            $message = $success ? 'termnotice' : 'termerror';
+        } else {
+            $result = $db->query("UPDATE {$table} SET revoked = " . $db->now() . " WHERE {$active}", $id, $user);
+            $success = !$db->is_error($result) && $db->affected_rows($result) === 1;
+            $message = $success ? 'revokednotice' : 'revokeerror';
+        }
 
-        $_SESSION['mcpcube_revoke_result'] = !$db->is_error($result) && $db->affected_rows($result) === 1;
+        $_SESSION['mcpcube_action_result'] = [$message, $success];
         $rcmail->output->redirect(['_task' => 'settings', '_action' => self::AGENTS_ACTION]);
     }
 

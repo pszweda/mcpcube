@@ -76,3 +76,8 @@
 .mcp-extra { margin-top: .65rem; }
 .mcp-extra summary { color: var(--mcp-accent); cursor: pointer; }
 .mcp-extra p { margin: .5rem 0; }
+.mcp-edit summary { color: var(--mcp-accent); cursor: pointer; margin-top: .3rem; }
+.mcp-edit form { margin-top: .65rem; min-width: min(16rem, 100%); }
+.mcp-edit .mcp-duration { width: 100%; margin-bottom: .6rem; }
+.mcp-edit button { margin-top: .5rem; }
+.mcp-edit select { font-size: .92rem; }

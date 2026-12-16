@@ -22,7 +22,7 @@ declare(strict_types=1);
  *   4. The agent, meanwhile, has been polling device_token() every
  *      `interval` seconds. Once approved, it receives the bearer token
  *      exactly once and uses it as `Authorization: Bearer <token>` for every
- *      subsequent MCP call, for up to mcpcube_token_ttl (default 30 days).
+ *      subsequent MCP call, for up to mcpcube_token_ttl.
  */
 final class mcpcube_device_flow
 {
@@ -254,8 +254,20 @@ final class mcpcube_device_flow
             return;
         }
 
+        $start = time();
+        $ttl = max(1, (int) $rcmail->config->get('mcpcube_token_ttl', 30 * 86400));
+        if (!empty($row['oauth_request_id'])) {
+            $terms = mcpcube_grant::terms($start);
+            $months = $_POST['_months'] ?? null;
+            if (!is_string($months) || !isset($terms[$months])) {
+                $this->render_done(self::text('invalidrequest'));
+                return;
+            }
+            $ttl = $terms[$months] - $start;
+        }
+
         try {
-            $oauthCode = $this->approve($row);
+            $oauthCode = $this->approve($row, $start, $ttl);
         } catch (Throwable $e) {
             rcube::raise_error([
                 'code' => 500,
@@ -282,7 +294,7 @@ final class mcpcube_device_flow
     }
 
     /** @param array<string, mixed> $row */
-    private function approve(array $row): ?string
+    private function approve(array $row, int $start, int $ttl): ?string
     {
         $rcmail = rcmail::get_instance();
         $db = $rcmail->get_dbh();
@@ -331,8 +343,11 @@ final class mcpcube_device_flow
             $credentialKey = mcpcube_crypto::random_hex(32);
             $encryptedPassword = mcpcube_crypto::encrypt_secret($password, 'imap-password:' . $credentialKey, $key);
             $rawToken = mcpcube_crypto::random_bearer_token();
+            $accessTtl = min($ttl, mcpcube_grant::accessLifetime());
+            if (!empty($row['oauth_request_id'])) {
+                $rawToken .= '.' . ($start + $accessTtl);
+            }
             $tokenHash = mcpcube_crypto::hash_token($rawToken);
-            $ttl = self::tokenLifetime($row);
             $host = mcpcube_auth_context::imapEndpoint();
             [$server, $scheme, $port] = rcube_utils::parse_host_uri($host, 143, 993);
             if (rcube_utils::idn_to_ascii($server) !== $_SESSION['storage_host']
@@ -345,7 +360,7 @@ final class mcpcube_device_flow
             $insertResult = $db->query(
                 "INSERT INTO {$agentsTable} (`user_id`, `credential_key`, `token_hash`, `encrypted_password`,"
                     . ' `imap_host`, `label`, `scopes`, `created`, `expires`)'
-                    . ' VALUES (?, ?, ?, ?, ?, ?, ?, ' . $db->now() . ', ?)',
+                    . ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
                 $userId,
                 $credentialKey,
                 $tokenHash,
@@ -353,7 +368,8 @@ final class mcpcube_device_flow
                 $host,
                 (string) $row['client_label'],
                 (string) $row['requested_scopes'],
-                gmdate('Y-m-d H:i:s', time() + $ttl)
+                gmdate('Y-m-d H:i:s', $start),
+                gmdate('Y-m-d H:i:s', $start + $ttl)
             );
 
             if ($db->is_error($insertResult)) {
@@ -386,7 +402,7 @@ final class mcpcube_device_flow
                 $ciphertext = mcpcube_crypto::encrypt_secret($rawToken, 'oauth-access:' . $row['oauth_request_id'], $key);
                 $codeInsert = $db->query("INSERT INTO {$codeTable} (`code_hash`,`request_id`,`client_id`,`redirect_uri`,`code_challenge`,`scope`,`access_ciphertext`,`access_expires`,`expires`,`used`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     hash('sha256', $oauthCode), $row['oauth_request_id'], $request['client_id'], $request['redirect_uri'], $request['code_challenge'], $request['scope'], $ciphertext,
-                    $ttl, gmdate('Y-m-d H:i:s', time() + 60));
+                    $accessTtl, gmdate('Y-m-d H:i:s', time() + 60));
                 if ($db->is_error($codeInsert)) {
                     throw new RuntimeException('Could not store the OAuth authorization code');
                 }
@@ -441,39 +457,26 @@ final class mcpcube_device_flow
         }
 
         $rcmail = rcmail::get_instance();
-        $form = html::tag('input', ['type' => 'hidden', 'name' => '_token', 'value' => $rcmail->get_request_token()])
+        $terms = mcpcube_grant::terms(time());
+        $duration = !empty($row['oauth_request_id'])
+            ? mcpcube_grant::selector($terms, reset($terms))
+            : html::p([], html::quote(sprintf(self::text('until'), $rcmail->format_date(
+                new DateTimeImmutable('@' . (time() + (int) $rcmail->config->get('mcpcube_token_ttl', 30 * 86400))), 'Y-m-d H:i T'
+            ))));
+        $form = $duration . html::tag('input', ['type' => 'hidden', 'name' => '_token', 'value' => $rcmail->get_request_token()])
             . html::tag('input', ['type' => 'hidden', 'name' => '_user_code', 'value' => (string) $row['user_code']])
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'approve', 'class' => 'button mainaction'], html::quote(self::text('approve')))
+            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'approve', 'class' => 'btn btn-primary'], html::quote(self::text('approve')))
             . ' '
-            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'deny', 'class' => 'button'], html::quote(self::text('deny')));
+            . html::tag('button', ['type' => 'submit', 'name' => '_decision', 'value' => 'deny', 'class' => 'btn btn-outline-secondary'], html::quote(self::text('deny')));
 
         $body = html::tag('h2', [], html::quote(self::text('authorize')))
             . html::p([], html::quote(sprintf(self::text('request'), $row['client_label'], $rcmail->user->get_username())))
             . html::tag('ul', [], $scopeItems)
             . ($canDelete ? html::p(['class' => 'alert alert-warning'], html::quote(self::text('deletewarning'))) : '')
-            . html::p([], html::quote(sprintf(self::text('until'), $rcmail->format_date(
-                new DateTimeImmutable('@' . (time() + self::tokenLifetime($row))), 'Y-m-d H:i T'
-            ))))
             . html::p(['class' => 'notice'], html::quote(self::text('warning')))
             . html::tag('form', ['method' => 'post', 'action' => $rcmail->url(['_task' => 'settings', '_action' => 'plugin.mcpcube-pair'])], $form);
 
-        return html::div(['class' => 'boxcontent formcontent'], $body);
-    }
-
-    private static function tokenLifetime(array $row): int
-    {
-        $config = rcmail::get_instance()->config;
-        $ttl = (int) $config->get('mcpcube_token_ttl', 30 * 86400);
-        return !empty($row['oauth_request_id']) ? self::oauthLifetime() : max(1, $ttl);
-    }
-
-    public static function oauthLifetime(): int
-    {
-        $config = rcmail::get_instance()->config;
-        return max(1, min(
-            (int) $config->get('mcpcube_token_ttl', 30 * 86400),
-            (int) $config->get('mcpcube_oauth_access_ttl', 3600)
-        ));
+        return html::div(['class' => 'boxcontent formcontent mcp-consent'], $body);
     }
 
     private function render_code_entry_form(): string

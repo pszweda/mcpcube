@@ -53,6 +53,7 @@ PHP
 cat > plugins/mcpcube/config.inc.php <<'PHP'
 <?php
 $config['mcpcube_public_url'] = 'https://mail.example.test';
+if (is_file('/tmp/short-token-test')) { $config['mcpcube_oauth_access_ttl'] = 3; }
 $config['mcpcube_encryption_key'] = getenv('TEST_AGENT_KEY');
 $config['mcpcube_default_scopes'] = ['mail.read', 'contacts.read', 'settings.read'];
 PHP

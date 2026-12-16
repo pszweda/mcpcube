@@ -71,6 +71,11 @@ final class mcpcube_auth_context
             throw new mcpcube_auth_error('invalid_token', 'This agent has been revoked by the user.');
         }
 
+        $deadline = explode('.', $token, 2)[1] ?? null;
+        if ($deadline !== null && (int) $deadline <= time()) {
+            throw new mcpcube_auth_error('invalid_token', 'Access token expired. Refresh the token.');
+        }
+
         if (strtotime($row['expires'] . ' UTC') <= time()) {
             throw new mcpcube_auth_error('invalid_token', 'This agent\'s authorization has expired. Ask the user for a new login link.');
         }

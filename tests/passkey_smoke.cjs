@@ -34,6 +34,7 @@ async function test(browser) {
   await page.goto(origin + '/?_task=settings');
   const access = page.locator('a[href*="plugin.mcpcube-agents"]').first();
   assert.equal((await access.innerText()).trim(), 'Dostęp asystentów AI');
+  assert.match(await access.evaluate(node => getComputedStyle(node, '::before').maskImage), /svg/);
   await access.click();
   await page.waitForSelector('.mcp-guide');
   assert.match(await page.innerText('.mcp-note'), /2FA/);
@@ -133,8 +134,11 @@ async function test(browser) {
   await page.waitForSelector('button[value=approve]');
   assert.equal(await page.innerText('button[value=approve]'), 'Zezwól');
   assert.match(await page.innerText('#layout-content'), /Odczyt folderów i wiadomości/);
+  assert.equal(await page.inputValue('[name=_months]'), '1');
+  assert.deepEqual(await page.locator('[name=_months] option').evaluateAll(nodes => nodes.map(n => n.value)), ['1', '3', '6']);
+  await page.selectOption('[name=_months]', '3');
   const consent = await context.request.post(page.url(), {
-    form: {_decision: 'approve', _user_code: await page.inputValue('[name=_user_code]'),
+    form: {_decision: 'approve', _months: await page.inputValue('[name=_months]'), _user_code: await page.inputValue('[name=_user_code]'),
       _token: await page.inputValue('form:has([name=_user_code]) [name=_token]')}, maxRedirects: 0
   });
   const callback = new URL(consent.headers().location);
@@ -154,6 +158,13 @@ async function test(browser) {
   await page.goto(origin + '/?_task=settings&_action=plugin.mcpcube-agents');
   assert.match(await page.innerText('.mcp-scroll'), /Aktywne/);
   assert.doesNotMatch(await page.innerText('.mcp-footer'), /Tylko odczyt/);
+  await page.click('.mcp-edit summary');
+  assert.equal(await page.inputValue('[name=_months]'), '3');
+  await page.selectOption('[name=_months]', '6');
+  await Promise.all([page.waitForNavigation(), page.click('.mcp-edit button')]);
+  assert.equal(await page.inputValue('[name=_months]'), '6');
+  assert.equal((await rpc()).status, 200);
+  console.log('OK Consent duration, active grant change and continued access');
   await page.click('.mcp-extra summary');
   assert.match(await page.innerText('.mcp-extra code'), /mail.write,contacts.write,settings.write,mail.delete,contacts.delete,settings.delete/);
   assert.match(await page.innerText('.mcp-scroll'), /Odczyt folderów i wiadomości/);
@@ -161,6 +172,7 @@ async function test(browser) {
   await page.setViewportSize({width: 390, height: 844});
   await page.reload();
   await page.waitForSelector('.mcp-action button');
+  await page.click('.mcp-edit summary');
   assert.ok(await page.locator('.mcp-scroll').evaluate(node => node.scrollWidth <= node.clientWidth));
   await page.setViewportSize({width: 1280, height: 800});
   await page.goto(settings);
@@ -217,6 +229,8 @@ async function test(browser) {
   });
   await page.click('#passkey-login');
   await page.waitForSelector('#passkey-error:not(:empty)');
+  assert.match(await page.innerText('.factor-hint'), /Google Authenticator/);
+  assert.equal(await page.getAttribute('[name=_code_2FA]', 'placeholder'), 'Kod z aplikacji lub kod odzyskiwania');
   await page.fill('[name=_code_2FA]', totp());
   await page.press('[name=_code_2FA]', 'Enter');
   await page.waitForSelector('button[value=approve]');

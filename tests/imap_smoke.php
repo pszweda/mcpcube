@@ -99,7 +99,7 @@ $db->prepare("UPDATE users SET preferences = ? WHERE username = 'test'")->execut
 check(str_contains($challenge, 'twofactor_gauthenticator_form.js'), 'Roundcube requests second factor');
 $token = field($challenge, '_token');
 parse_str(parse_url($pair, PHP_URL_QUERY), $params);
-$approve = ['_token' => $token, '_decision' => 'approve', '_user_code' => $params['user_code']];
+$approve = ['_months' => '1', '_token' => $token, '_decision' => 'approve', '_user_code' => $params['user_code']];
 check(request($pair, $approve)[0] === 403 && !$db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn(), 'No approval before 2FA');
 [, , $mail] = request('/', [
     '_task' => 'mail', '_token' => $token, '_code_2FA' => (new PHPGangsta_GoogleAuthenticator())->getCode($secret),
@@ -109,6 +109,7 @@ check(str_contains($resume, 'plugin.mcpcube-pair'), 'Resume approval after 2FA')
 [, $consent] = request(localPath($resume));
 check(str_contains($consent, 'Test agent') && field($consent, '_user_code') === $params['user_code'], 'Correct consent form');
 $approve['_token'] = field($consent, '_token');
+request($pair, ['_months' => '12'] + $approve);
 check((int) $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 0, 'Login alone grants no access');
 [, , $result] = request('/?_task=settings&_action=plugin.mcpcube-pair', $approve);
 parse_str(parse_url($result, PHP_URL_QUERY) ?? '', $response);
@@ -119,7 +120,20 @@ check(request('/oauth/token', ['code_verifier' => str_repeat('a', 64)] + $grant)
 $access = json_decode($response, true)['access_token'] ?? '';
 check($status === 200 && $access !== '', 'PKCE exchange');
 $expiry = $db->query("SELECT expires FROM mcpcube_agents")->fetchColumn();
-check(abs(strtotime($expiry . ' UTC') - time() - json_decode($response, true)['expires_in']) < 5, 'Bearer lifetime matches OAuth response');
+$tokens = json_decode($response, true);
+check($tokens['expires_in'] <= 3600 && $tokens['expires_in'] >= 3590 && isset($tokens['refresh_token']), 'Short-lived access and refresh token');
+check(abs(strtotime($expiry . ' UTC') - time() - 30 * 86400) < 3 * 86400, 'Month-long grant');
+$refresh = ['grant_type' => 'refresh_token', 'client_id' => $client, 'refresh_token' => $tokens['refresh_token']];
+check(request('/oauth/token', ['client_id' => 'other'] + $refresh)[0] === 400, 'Refresh bound to original client');
+check(request('/oauth/token', ['scope' => 'mail.write'] + $refresh)[0] === 400, 'Cannot expand scope on refresh');
+check(request('/oauth/token', ['resource' => 'https://other.example.test/mcp'] + $refresh)[0] === 400, 'Cannot change resource');
+[$status, $response] = request('/oauth/token', $refresh);
+$renewed = json_decode($response, true);
+check($status === 200 && $renewed['refresh_token'] !== $refresh['refresh_token'] && $renewed['scope'] === 'mail.read', 'Rotated refresh token');
+check($db->query("SELECT expires FROM mcpcube_agents")->fetchColumn() === $expiry, 'Refresh preserves expiry');
+check(request('/mcp', ['jsonrpc' => '2.0'], $access, true)[0] === 401, 'Old access token rejected');
+$access = $renewed['access_token'];
+$refresh['refresh_token'] = $renewed['refresh_token'];
 check(request('/oauth/token', $grant)[0] === 400, 'Code is single use');
 check($db->query("SELECT imap_host FROM mcpcube_agents")->fetchColumn() === 'ssl://127.0.0.1:3993', 'Bound to configured IMAP endpoint');
 $rpc = ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => [
@@ -157,6 +171,7 @@ foreach ([
 
 $db->exec("UPDATE mcpcube_agents SET expires = '2000-01-01 00:00:00'");
 check(request('/mcp', $rpc, $access, true)[0] === 401, 'Expired bearer rejected');
+check(request('/oauth/token', $refresh)[0] === 400, 'Expired grant cannot be refreshed');
 $db->prepare("UPDATE mcpcube_agents SET expires = ?")->execute([$expiry]);
 $setPrefs = $db->prepare("UPDATE users SET preferences = ? WHERE username = 'test'");
 $setPrefs->execute([serialize([])]);
@@ -179,6 +194,7 @@ check(str_contains($agents, 'AI assistant access') && str_contains($agents, 'Rea
 [, $revoked] = request(localPath($back));
 check(str_contains($revoked, 'Revoked') && !str_contains($revoked, 'name="_id"'), 'Revoked connection has no action');
 check(request('/mcp', $rpc, $access, true)[0] === 401, 'Revoked token rejected');
+check(request('/oauth/token', $refresh)[0] === 400, 'Revoked grant cannot be refreshed');
 
 [, , $defaultLink] = request(str_replace('&scope=mail.read', '', $authorize));
 [, $defaultConsent] = request(localPath($defaultLink));
@@ -189,7 +205,7 @@ $fullScope = 'mail.read contacts.read settings.read mail.write contacts.write se
 [, $fullConsent] = request(localPath($fullLink));
 check(str_contains($fullConsent, 'assistant can confirm deletion') && str_contains($fullConsent, 'Send and organize') && str_contains($fullConsent, 'Permanently delete'), 'Explicit write and delete consent');
 [, , $redirect] = request('/?_task=settings&_action=plugin.mcpcube-pair', [
-    '_token' => field($fullConsent, '_token'), '_decision' => 'approve', '_user_code' => field($fullConsent, '_user_code'),
+    '_months' => '6', '_token' => field($fullConsent, '_token'), '_decision' => 'approve', '_user_code' => field($fullConsent, '_user_code'),
 ]);
 parse_str(parse_url($redirect, PHP_URL_QUERY), $params);
 [, $response] = request('/oauth/token', ['code' => $params['code']] + $grant);
@@ -218,3 +234,26 @@ $messages = executeTool($full, 'return $mail->listMessages("INBOX");');
 check(in_array('Delivery test', array_column($messages, 'subject'), true), 'Test recipient received the message');
 $preview = executeTool($full, 'return $mail->emptyFolder("INBOX");');
 check($preview['status'] === 'confirmation_required' && $preview['message_count'] === count($messages), 'Folder preview counts messages accurately');
+
+$refresh['refresh_token'] = $fullToken['refresh_token'];
+[$status, $response] = request('/oauth/token', $refresh);
+check($status === 200, 'Full grant refreshed');
+$rotated = json_decode($response, true);
+check(request('/oauth/token', $refresh)[0] === 400, 'Replay of rotated refresh token rejected');
+check(request('/mcp', $rpc, $rotated['access_token'], true)[0] === 401, 'Replay revokes current access');
+check(request('/oauth/token', ['refresh_token' => $rotated['refresh_token']] + $refresh)[0] === 400, 'Replay revokes rotation chain');
+
+touch('/tmp/short-token-test');
+[, , $shortLink] = request($authorize);
+[, $shortConsent] = request(localPath($shortLink));
+[, , $redirect] = request('/?_task=settings&_action=plugin.mcpcube-pair', [
+    '_months' => '1', '_token' => field($shortConsent, '_token'), '_decision' => 'approve', '_user_code' => field($shortConsent, '_user_code'),
+]);
+parse_str(parse_url($redirect, PHP_URL_QUERY), $params);
+[, $response] = request('/oauth/token', ['code' => $params['code']] + $grant);
+$short = json_decode($response, true);
+check($short['expires_in'] > 0 && $short['expires_in'] <= 3, 'Short test deadline');
+sleep(4);
+check(request('/mcp', $rpc, $short['access_token'], true)[0] === 401, 'Access expires before the grant');
+[, $response] = request('/oauth/token', ['refresh_token' => $short['refresh_token']] + $refresh);
+check(request('/mcp', $rpc, json_decode($response, true)['access_token'], true)[0] === 200, 'Automatic renewal after access expiry');

@@ -37,7 +37,11 @@ MCPcube checks the active account and the two login timestamps recorded by `twof
 
 The user reviews the requested scopes and explicitly approves or denies the agent. The MCP client receives a bearer token. MCPcube encrypts a copy of the session's IMAP password in the Roundcube database using a separate key. Each tool request reconnects to the configured mailbox. Use a separate HTTP client for MCP requests so browser cookies stay in the browser.
 
-OAuth grants last one hour by default, capped by `mcpcube_token_ttl`. Clients must repeat authorization after expiry. Disabling 2FA suspends access while it is disabled. To permanently revoke an agent, use **Settings → AI assistant access** before disabling 2FA. Changing the IMAP endpoint or mailbox password requires pairing again.
+Users select one, three or six calendar months when authorizing each client. The default is one month. In **Settings → AI assistant access**, they can change the end date of an active connection within six months of its original approval. Expired and revoked connections require new consent. Existing hourly tokens retain their original expiry.
+
+Set `mcpcube_token_ttl` to `184 * 86400` to allow all three durations. The server offers only periods within this limit. Access tokens last up to `mcpcube_oauth_access_ttl` (one hour by default). Clients use the OAuth refresh grant with their client ID and store the replacement refresh token after each exchange. Refreshing preserves the approved permissions and expiry. Reusing an old refresh token revokes the connection. Clients without automatic refresh must sign in again when their access token expires.
+
+Disabling 2FA suspends access while it is disabled. To permanently revoke an agent, use **Settings → AI assistant access** before disabling 2FA. Changing the IMAP endpoint or mailbox password requires pairing again.
 
 ## Installation
 

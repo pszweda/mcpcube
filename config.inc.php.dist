@@ -10,10 +10,7 @@ $config = [];
 // (every authorized agent would otherwise need to re-pair).
 $config['mcpcube_encryption_key'] = 'REPLACE_WITH_BASE64_32_BYTE_KEY';
 
-// How long an approved agent's bearer token stays valid before the user must
-// re-pair. Default 30 days, per RFC 8628 this is independent of the short
-// device_code/user_code TTL below.
-$config['mcpcube_token_ttl'] = 30 * 86400;
+$config['mcpcube_token_ttl'] = 184 * 86400;
 
 // How long an unclaimed device_code / user_code pair stays valid while the
 // agent is showing the user the login link and waiting for approval.
