@@ -76,7 +76,11 @@ class mcpcube extends rcube_plugin
             '/oauth/authorize' => $this->oauthAuthorize(),
             '/oauth/register' => $this->oauthRegister(),
             '/oauth/token' => $this->oauthToken(),
-            mcpcube_oauth::PRM_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata(true)),
+            mcpcube_oauth::PRM_PATH,
+            mcpcube_oauth::PRM_PATH . '/mcp',
+            '/mcp' . mcpcube_oauth::PRM_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata(true)),
+            '/.well-known/openid-configuration',
+            '/mcp/.well-known/openid-configuration' => mcpcube_oauth::json(['error' => 'not_found'], 404),
             mcpcube_oauth::AS_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata()),
             default => null,
         };

@@ -70,10 +70,25 @@ function login(string $path): array
 
 $db = new PDO('sqlite:/tmp/mcp-test.db');
 $db->exec(file_get_contents('/plugin/SQL/sqlite.initial.sql'));
-$callback = 'https://client.example.test/callback';
+$callback = 'https://client.example.test/oauth/test/callback';
 $verifier = bin2hex(random_bytes(32));
+$base = 'https://mail.example.test';
+foreach (['/.well-known/oauth-protected-resource/mcp', '/.well-known/oauth-protected-resource', '/mcp/.well-known/oauth-protected-resource'] as $path) {
+    [$status, $body] = request($path);
+    $resource = json_decode($body, true);
+    check($status === 200 && ($resource['resource'] ?? null) === $base . '/mcp'
+        && $resource['authorization_servers'] === [$base], "MCP resource metadata at $path");
+}
+foreach (['/.well-known/openid-configuration', '/mcp/.well-known/openid-configuration'] as $path) {
+    [$status, $body] = request($path);
+    check($status === 404 && is_array(json_decode($body, true)), "No OpenID provider at $path");
+}
 [, $metadata] = request('/.well-known/oauth-authorization-server');
-check(json_decode($metadata, true)['authorization_endpoint'] === 'https://mail.example.test/oauth/authorize', 'OAuth discovery');
+$server = json_decode($metadata, true);
+check($server['issuer'] === $base && $server['authorization_endpoint'] === $base . '/oauth/authorize'
+    && $server['token_endpoint'] === $base . '/oauth/token' && $server['registration_endpoint'] === $base . '/oauth/register'
+    && $server['scopes_supported'] === $resource['scopes_supported'] && in_array('S256', $server['code_challenge_methods_supported'], true),
+    'OAuth discovery with dynamic registration and PKCE');
 [$status, $response] = request('/oauth/register', ['redirect_uris' => [$callback], 'client_name' => 'Test agent'], null, true);
 check($status === 201, 'Client registration');
 $client = json_decode($response, true)['client_id'];
