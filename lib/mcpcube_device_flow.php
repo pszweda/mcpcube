@@ -340,7 +340,16 @@ final class mcpcube_device_flow
             $key = mcpcube_crypto::config_key();
             $credentialKey = mcpcube_crypto::random_hex(32);
             $encryptedPassword = mcpcube_crypto::encrypt_secret($password, 'imap-password:' . $credentialKey, $key);
-            $rawToken = mcpcube_crypto::random_bearer_token();
+            $request = null;
+            if (!empty($row['oauth_request_id'])) {
+                $oauthTable = $db->table_name('mcpcube_oauth_requests', true);
+                $requestResult = $db->query("SELECT * FROM {$oauthTable} WHERE `request_id` = ?", $row['oauth_request_id']);
+                $request = $db->fetch_assoc($requestResult);
+                if (!is_array($request)) {
+                    throw new RuntimeException('Could not load the OAuth authorization request');
+                }
+            }
+            $rawToken = mcpcube_crypto::random_bearer_token(($request['resource'] ?? null) === mcpcube_oauth::pluginResource());
             $accessTtl = min($ttl, mcpcube_grant::accessLifetime());
             if (!empty($row['oauth_request_id'])) {
                 $rawToken .= '.' . ($start + $accessTtl);
@@ -388,13 +397,6 @@ final class mcpcube_device_flow
 
             $oauthCode = null;
             if (!empty($row['oauth_request_id'])) {
-                $oauthTable = $db->table_name('mcpcube_oauth_requests', true);
-                $requestResult = $db->query("SELECT * FROM {$oauthTable} WHERE `request_id` = ?", $row['oauth_request_id']);
-                $request = $db->fetch_assoc($requestResult);
-                if (!is_array($request)) {
-                    throw new RuntimeException('Could not load the OAuth authorization request');
-                }
-
                 $oauthCode = rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
                 $codeTable = $db->table_name('mcpcube_oauth_codes', true);
                 $ciphertext = mcpcube_crypto::encrypt_secret($rawToken, 'oauth-access:' . $row['oauth_request_id'], $key);

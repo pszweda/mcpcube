@@ -115,13 +115,14 @@ final class mcpcube_mcp_server
      *        must return an array with a `content` list per the MCP tool-result shape;
      *        may throw mcpcube_tool_error for a structured, isError:true result.
      */
-    public function register_tool(string $name, string $description, array $inputSchema, ?string $scope, callable $handler): void
+    public function register_tool(string $name, string $description, array $inputSchema, ?string $scope, callable $handler, bool $readOnly = false): void
     {
         $this->tools[$name] = [
             'description' => $description,
             'inputSchema' => $inputSchema,
             'scope' => $scope,
             'handler' => $handler,
+            'annotations' => ['readOnlyHint' => $readOnly, 'destructiveHint' => !$readOnly, 'openWorldHint' => !$readOnly],
         ];
     }
 
@@ -150,7 +151,7 @@ final class mcpcube_mcp_server
                 'ping' => new stdClass(),
                 'tools/list' => $this->handle_tools_list(),
                 'tools/call' => $this->handle_tools_call($params, $ctx),
-                default => throw new mcpcube_rpc_error(-32601, "Method not found: {$method}"),
+                default => throw new mcpcube_rpc_error("Method not found: {$method}", -32601),
             };
         } catch (mcpcube_rpc_error $e) {
             return $isNotification ? null : self::error($id, $e->getCode(), $e->getMessage());
@@ -191,11 +192,18 @@ final class mcpcube_mcp_server
     {
         $tools = [];
         foreach ($this->tools as $name => $tool) {
-            $tools[] = [
+            $descriptor = [
                 'name' => $name,
                 'description' => $tool['description'],
                 'inputSchema' => $tool['inputSchema'],
+                'annotations' => $tool['annotations'],
             ];
+            if ($tool['scope'] !== null) {
+                $schemes = [['type' => 'oauth2', 'scopes' => [$tool['scope']]]];
+                $descriptor['securitySchemes'] = $schemes;
+                $descriptor['_meta']['securitySchemes'] = $schemes;
+            }
+            $tools[] = $descriptor;
         }
 
         return ['tools' => $tools];
@@ -211,7 +219,7 @@ final class mcpcube_mcp_server
         $arguments = is_array($params['arguments'] ?? null) ? $params['arguments'] : [];
 
         if (!is_string($name) || !isset($this->tools[$name])) {
-            throw new mcpcube_rpc_error(-32602, 'Unknown tool: ' . (is_string($name) ? $name : json_encode($name)));
+            throw new mcpcube_rpc_error('Unknown tool: ' . (is_string($name) ? $name : json_encode($name)), -32602);
         }
 
         $tool = $this->tools[$name];

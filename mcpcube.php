@@ -13,6 +13,7 @@ require_once __DIR__ . '/lib/mcpcube_session.php';
 require_once __DIR__ . '/lib/mcpcube_grant.php';
 require_once __DIR__ . '/lib/mcpcube_device_flow.php';
 require_once __DIR__ . '/lib/mcpcube_oauth.php';
+require_once __DIR__ . '/lib/mcpcube_plugin_tools.php';
 require_once __DIR__ . '/lib/mcpcube_sandbox.php';
 require_once __DIR__ . '/lib/mcpcube_api_mail.php';
 require_once __DIR__ . '/lib/mcpcube_api_contacts.php';
@@ -73,6 +74,10 @@ class mcpcube extends rcube_plugin
         $path = parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
         match ($path) {
             '/mcp' => $this->mcpEndpoint(),
+            mcpcube_oauth::PLUGIN_PATH => $this->serveMcp(true),
+            mcpcube_oauth::PRM_PATH . mcpcube_oauth::PLUGIN_PATH,
+            mcpcube_oauth::PLUGIN_PATH . mcpcube_oauth::PRM_PATH => mcpcube_oauth::json(mcpcube_oauth::metadata(true, true)),
+            mcpcube_oauth::PLUGIN_PATH . '/.well-known/openid-configuration' => mcpcube_oauth::json(['error' => 'not_found'], 404),
             '/oauth/authorize' => $this->oauthAuthorize(),
             '/oauth/register' => $this->oauthRegister(),
             '/oauth/token' => $this->oauthToken(),
@@ -131,6 +136,11 @@ class mcpcube extends rcube_plugin
 
     public function mcpEndpoint(): void
     {
+        $this->serveMcp(false);
+    }
+
+    private function serveMcp(bool $plugin): void
+    {
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         if ($method !== 'POST') {
             header('Allow: POST');
@@ -140,9 +150,10 @@ class mcpcube extends rcube_plugin
         $this->validate_origin();
 
         $token = mcpcube_auth_context::bearer_token_from_request();
+        $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
+        $metadata = $base . mcpcube_oauth::PRM_PATH . ($plugin ? mcpcube_oauth::PLUGIN_PATH : '');
         if ($token === null) {
-            $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
-            header('WWW-Authenticate: Bearer resource_metadata="' . $base . '/.well-known/oauth-protected-resource", scope="mail.read"');
+            header('WWW-Authenticate: Bearer resource_metadata="' . $metadata . '", scope="mail.read"');
             $this->json_out(401, ['jsonrpc' => '2.0', 'id' => null, 'error' => [
                 'code' => -32001,
                 'message' => 'Missing bearer token. Use MCP OAuth authorization with PKCE.',
@@ -150,10 +161,13 @@ class mcpcube extends rcube_plugin
         }
 
         try {
+            if ($plugin !== mcpcube_oauth::isPluginToken($token)) {
+                throw new mcpcube_auth_error('invalid_token', 'Token belongs to another resource.');
+            }
             $ctx = mcpcube_auth_context::from_bearer_token($token);
         } catch (mcpcube_auth_error $e) {
             if ($e->httpStatus === 401) {
-                header('WWW-Authenticate: Bearer error="invalid_token"');
+                header('WWW-Authenticate: Bearer error="invalid_token", resource_metadata="' . $metadata . '"');
             }
             $this->json_out($e->httpStatus, ['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32001, 'message' => $e->getMessage()]]);
         }
@@ -175,7 +189,7 @@ class mcpcube extends rcube_plugin
 
         $this->validate_protocol_header($decoded);
 
-        $server = $this->build_mcp_server();
+        $server = $plugin ? mcpcube_plugin_tools::server() : $this->build_mcp_server();
         $response = $server->handle($decoded, $ctx);
         if ($response === null) {
             $ctx->close();

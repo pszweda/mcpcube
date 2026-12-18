@@ -7,6 +7,8 @@ final class mcpcube_oauth
     public const PRM_PATH = '/.well-known/oauth-protected-resource';
     public const AS_PATH = '/.well-known/oauth-authorization-server';
 
+    public const PLUGIN_PATH = '/mcp/abeon';
+    public const PLUGIN_SCOPES = ['mail.read'];
     public const CHATGPT_CLIENT_ID = 'https://chatgpt.com/oauth/client.json';
     public const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
 
@@ -15,14 +17,19 @@ final class mcpcube_oauth
         return rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
     }
 
-    public static function metadata(bool $resource = false): array
+    public static function pluginResource(): string
+    {
+        return self::issuer() . self::PLUGIN_PATH;
+    }
+
+    public static function metadata(bool $resource = false, bool $plugin = false): array
     {
         $base = self::issuer();
         if ($resource) {
             return [
-                'resource' => $base . '/mcp',
+                'resource' => $plugin ? self::pluginResource() : $base . '/mcp',
                 'authorization_servers' => [$base],
-                'scopes_supported' => (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []),
+                'scopes_supported' => self::availableScopes($plugin),
                 'bearer_methods_supported' => ['header'],
             ];
         }
@@ -40,6 +47,12 @@ final class mcpcube_oauth
             'token_endpoint_auth_methods_supported' => ['none'],
             'scopes_supported' => (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []),
         ];
+    }
+
+    private static function availableScopes(bool $plugin): array
+    {
+        $available = (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []);
+        return $plugin ? array_values(array_intersect(self::PLUGIN_SCOPES, $available)) : $available;
     }
 
     public static function json(array $body, int $status = 200): never
@@ -86,20 +99,22 @@ final class mcpcube_oauth
         ) {
             self::redirect($redirect, $state, ['error' => 'invalid_request']);
         }
-        if (isset($_GET['resource']) && $_GET['resource'] !== $base . '/mcp') {
+        $resource = $_GET['resource'] ?? $base . '/mcp';
+        $plugin = $resource === self::pluginResource();
+        if (!$plugin && $resource !== $base . '/mcp') {
             self::redirect($redirect, $state, ['error' => 'invalid_target']);
         }
 
         $requested = preg_split('/\s+/', trim((string) ($_GET['scope'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        $available = (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []);
-        if ($requested === []) $requested = (array) rcmail::get_instance()->config->get('mcpcube_default_scopes', []);
+        $available = self::availableScopes($plugin);
+        if ($requested === []) $requested = $plugin ? ['mail.read'] : (array) rcmail::get_instance()->config->get('mcpcube_default_scopes', []);
         if (array_diff($requested, $available) !== []) self::redirect($redirect, $state, ['error' => 'invalid_scope']);
 
         $db = rcmail::get_instance()->get_dbh();
         $table = $db->table_name('mcpcube_oauth_requests', true);
         $request = bin2hex(random_bytes(24));
         $db->query("INSERT INTO {$table} (`request_id`,`client_id`,`redirect_uri`,`state`,`code_challenge`,`scope`,`resource`,`created`,`expires`) VALUES (?, ?, ?, ?, ?, ?, ?, " . $db->now() . ', ?)',
-            $request, $client['id'], $redirect, $state, $challenge, implode(',', $requested), $base . '/mcp', gmdate('Y-m-d H:i:s', time() + 600));
+            $request, $client['id'], $redirect, $state, $challenge, implode(',', $requested), $resource, gmdate('Y-m-d H:i:s', time() + 600));
         $devices = $db->table_name('mcpcube_device_codes', true);
         $device = mcpcube_crypto::random_hex(32);
         $userCode = mcpcube_crypto::random_user_code();
@@ -121,9 +136,6 @@ final class mcpcube_oauth
             self::refresh($input);
         }
         if ($grant === 'authorization_code') {
-            if (isset($input['resource']) && $input['resource'] !== self::issuer() . '/mcp') {
-                self::json(['error' => 'invalid_target'], 400);
-            }
             $code = (string) ($input['code'] ?? '');
             $verifier = $input['code_verifier'] ?? null;
             if (!is_string($verifier) || !preg_match('/^[A-Za-z0-9._~-]{43,128}$/D', $verifier)) {
@@ -132,10 +144,14 @@ final class mcpcube_oauth
             $row = self::code_row($db, $table, $code);
             if (!$row || (string) $row['client_id'] !== (string) ($input['client_id'] ?? '') || !hash_equals((string) $row['redirect_uri'], (string) ($input['redirect_uri'] ?? ''))
                 || !hash_equals((string) $row['code_challenge'], self::challenge($verifier))) self::json(['error' => 'invalid_grant'], 400);
-            $db->query("UPDATE {$table} SET `used` = 1 WHERE `id` = ? AND `used` = 0", $row['id']);
-            if ($db->affected_rows() !== 1) self::json(['error' => 'invalid_grant'], 400);
             $access = mcpcube_crypto::decrypt_secret((string) $row['access_ciphertext'], 'oauth-access:' . $row['request_id'], mcpcube_crypto::config_key());
             if (!is_string($access)) self::json(['error' => 'server_error'], 500);
+            $resource = self::isPluginToken($access) ? self::pluginResource() : self::issuer() . '/mcp';
+            if (isset($input['resource']) && $input['resource'] !== $resource) {
+                self::json(['error' => 'invalid_target'], 400);
+            }
+            $db->query("UPDATE {$table} SET `used` = 1 WHERE `id` = ? AND `used` = 0", $row['id']);
+            if ($db->affected_rows() !== 1) self::json(['error' => 'invalid_grant'], 400);
             $agents = $db->table_name('mcpcube_agents', true);
             $result = $db->query("SELECT * FROM {$agents} WHERE token_hash = ? AND revoked IS NULL AND expires > " . $db->now(),
                 mcpcube_crypto::hash_token($access));
@@ -144,6 +160,11 @@ final class mcpcube_oauth
             self::issue($agent, $row['client_id'], $access);
         }
         self::json(['error' => 'unsupported_grant_type'], 400);
+    }
+
+    public static function isPluginToken(string $access): bool
+    {
+        return str_starts_with($access, mcpcube_crypto::PLUGIN_TOKEN_PREFIX);
     }
 
     private static function context(string $client): string
@@ -167,7 +188,7 @@ final class mcpcube_oauth
         ];
         if ($deadline !== null) {
             $wrapped = mcpcube_crypto::encrypt_secret(
-                $agent['credential_key'] . ':' . mcpcube_crypto::hash_token($access),
+                $agent['credential_key'] . ':' . mcpcube_crypto::hash_token($access) . (self::isPluginToken($access) ? ':abeon' : ''),
                 self::context($client), mcpcube_crypto::config_key()
             );
             $body['refresh_token'] = 'mcpcube_rt_' . rtrim(strtr($wrapped, '+/', '-_'), '=');
@@ -186,7 +207,8 @@ final class mcpcube_oauth
         $payload = mcpcube_crypto::decrypt_secret(strtr($parts[1], '-_', '+/'),
             self::context($client), mcpcube_crypto::config_key());
         if ($payload === null) self::json(['error' => 'invalid_grant'], 400);
-        [$key, $hash] = explode(':', $payload, 2);
+        [$key, $hash, $audience] = array_pad(explode(':', $payload, 3), 3, null);
+        $plugin = $audience === 'abeon';
         $app = rcmail::get_instance();
         $db = $app->get_dbh();
         $table = $db->table_name('mcpcube_agents', true);
@@ -194,7 +216,7 @@ final class mcpcube_oauth
         $agent = $db->fetch_assoc($result);
         if (!$agent) self::json(['error' => 'invalid_grant'], 400);
 
-        $resource = rtrim((string) $app->config->get('mcpcube_public_url'), '/') . '/mcp';
+        $resource = $plugin ? self::pluginResource() : self::issuer() . '/mcp';
         if (isset($input['resource']) && $input['resource'] !== $resource) {
             self::json(['error' => 'invalid_target'], 400);
         }
@@ -205,7 +227,7 @@ final class mcpcube_oauth
         }
 
         $end = min(strtotime($agent['expires'] . ' UTC'), time() + mcpcube_grant::accessLifetime());
-        $access = mcpcube_crypto::random_bearer_token() . '.' . $end;
+        $access = mcpcube_crypto::random_bearer_token($plugin) . '.' . $end;
         $update = $db->query("UPDATE {$table} SET token_hash = ? WHERE credential_key = ? AND token_hash = ?"
             . ' AND revoked IS NULL AND expires > ' . $db->now(), mcpcube_crypto::hash_token($access), $key, $hash);
         if ($db->is_error($update)) self::json(['error' => 'server_error'], 500);

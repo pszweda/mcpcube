@@ -79,6 +79,10 @@ PHP
     exec php -S 0.0.0.0:8800 -t public_html router.php
 fi
 php -S 127.0.0.1:8800 -t public_html public_html/index.php >/tmp/http.log 2>&1 &
+for fixture in /plugin/tests/fixtures/*.eml; do
+    curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --cacert /tmp/cert.pem \
+        --user test:example -T "$fixture" imaps://127.0.0.1:3993/INBOX
+done
 printf 'From: sender@example.test\r\nTo: test@example.test\r\nSubject: MCPcube test\r\n\r\nHello\r\n' > /tmp/message
 curl -fsS --retry 5 --retry-connrefused --retry-delay 1 --cacert /tmp/cert.pem \
     --user test:example -T /tmp/message imaps://127.0.0.1:3993/INBOX

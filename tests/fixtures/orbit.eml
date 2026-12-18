@@ -1,0 +1,10 @@
+From: Mira Novak <mira@example.org>
+To: Demo Mailbox <review@example.org>
+Subject: ORBIT-741 delivery window
+Message-ID: <orbit741@fixtures.example.org>
+Date: Fri, 05 Jun 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+
+The delivery is booked for Tuesday between 10:00 and 12:00.
+Please confirm the loading bay by Monday.

@@ -39,6 +39,12 @@ The CIMD allowlist pins the public client ID and redirect URI from the official 
 curl -fsS --max-time 10 https://chatgpt.com/oauth/client.json | php tests/chatgpt_metadata.php
 ```
 
+## Abeon Mail directory plugin
+
+Use `/mcp/abeon` as the resource for the read-only directory plugin. It exposes `list_mail_folders`, `list_messages`, `search_messages` and `read_message`. The resource metadata lives at `/.well-known/oauth-protected-resource/mcp/abeon`. Pass the exact HTTPS resource URL at authorization. Only `mail.read` is available. The access token hash binds its resource marker and the encrypted refresh payload retains the audience when rotating tokens.
+
+The existing `/mcp` resource keeps its script tool and its own grants. Tokens for these two resources are not interchangeable. Both use the same issuer, account sign-in, two-factor policy, consent and revocation controls.
+
 ## Sign-in and approval
 
 Roundcube handles the mailbox password and the second factor. A user who opens an authorization link while signed out returns to the consent screen after login. A signed-in user can approve access from a session already verified by `twofactor_gauthenticator`. The plugin's trusted-device policy still applies. Accounts without 2FA can use regular webmail.

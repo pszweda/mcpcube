@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 final class mcpcube_crypto
 {
+    public const PLUGIN_TOKEN_PREFIX = 'mcpcube_pat_abeon~';
+
     /**
      * @throws RuntimeException on any encryption failure
      */
@@ -84,9 +86,9 @@ final class mcpcube_crypto
      * device_authorize request is approved. Never persisted in cleartext;
      * only hash_token() of it is stored, in mcpcube_agents.token_hash.
      */
-    public static function random_bearer_token(): string
+    public static function random_bearer_token(bool $plugin = false): string
     {
-        return 'mcpcube_pat_' . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        return ($plugin ? self::PLUGIN_TOKEN_PREFIX : 'mcpcube_pat_') . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
     }
 
     public static function hash_token(string $token): string

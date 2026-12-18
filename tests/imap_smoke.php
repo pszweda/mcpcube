@@ -26,7 +26,7 @@ function request(string $path, ?array $form = null, ?string $bearer = null, bool
     if ($bearer !== null) {
         $headers[] = "Authorization: Bearer $bearer";
     }
-    $jar = in_array($path, ['/oauth/register', '/oauth/token', '/mcp'], true) ? '/tmp/agent' : '/tmp/browser';
+    $jar = in_array($path, ['/oauth/register', '/oauth/token', '/mcp', '/mcp/abeon'], true) ? '/tmp/agent' : '/tmp/browser';
     curl_setopt_array($ch, [
         CURLOPT_COOKIEFILE => $jar, CURLOPT_COOKIEJAR => $jar, CURLOPT_HTTPHEADER => $headers,
         CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => 15,
@@ -320,4 +320,71 @@ check($short['expires_in'] > 0 && $short['expires_in'] <= 3, 'Short test deadlin
 sleep(4);
 check(request('/mcp', $rpc, $short['access_token'], true)[0] === 401, 'Access expires before the grant');
 [, $response] = request('/oauth/token', ['refresh_token' => $short['refresh_token']] + $refresh);
-check(request('/mcp', $rpc, json_decode($response, true)['access_token'], true)[0] === 200, 'Automatic renewal after access expiry');
+$legacyToken = json_decode($response, true)['access_token'];
+check(request('/mcp', $rpc, $legacyToken, true)[0] === 200, 'Automatic renewal after access expiry');
+
+unlink('/tmp/short-token-test');
+$pluginPath = '/mcp/abeon';
+$target = $base . $pluginPath;
+[, $body] = request('/.well-known/oauth-protected-resource' . $pluginPath);
+$metadata = json_decode($body, true);
+check($metadata['resource'] === $target && $metadata['scopes_supported'] === ['mail.read'], 'Plugin metadata is read-only');
+[, , $bad] = $chatRequest(['resource' => $target, 'scope' => 'mail.write']);
+check(str_contains($bad, 'error=invalid_scope'), 'Plugin rejects write grants');
+[, , $link] = $chatRequest(['resource' => $target, 'scope' => '']);
+[, $consent] = request(localPath($link));
+check(str_contains($consent, 'Read mail folders') && !str_contains($consent, 'Read contacts'), 'Plugin defaults to mail.read');
+[, , $redirect] = request('/?_task=settings&_action=plugin.mcpcube-pair', [
+    '_months' => '1', '_token' => field($consent, '_token'), '_decision' => 'approve', '_user_code' => field($consent, '_user_code'),
+]);
+parse_str(parse_url($redirect, PHP_URL_QUERY) ?? '', $params);
+$pluginGrant = ['code' => $params['code'], 'resource' => $target] + $exchange;
+check(request('/oauth/token', ['resource' => $base . '/mcp'] + $pluginGrant)[0] === 400, 'Plugin code cannot switch resource');
+[, $body] = request('/oauth/token', $pluginGrant);
+$pluginTokens = json_decode($body, true);
+check($pluginTokens['scope'] === 'mail.read', 'Plugin gets only mail.read');
+$bearer = $pluginTokens['access_token'];
+check(request('/mcp', $rpc, $bearer, true)[0] === 401, 'Plugin cannot use script endpoint');
+check(request($pluginPath, $rpc, $legacyToken, true)[0] === 401, 'Legacy token cannot use plugin endpoint');
+$list = ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/list'];
+check(request($pluginPath, $list, $bearer, true)[0] === 200, 'Plugin token accepted');
+$renew = ['resource' => $target, 'grant_type' => 'refresh_token', 'refresh_token' => $pluginTokens['refresh_token']] + $chat;
+check(request('/oauth/token', ['resource' => $base . '/mcp'] + $renew)[0] === 400, 'Refresh cannot change resource');
+unset($renew['resource']);
+[, $body] = request('/oauth/token', $renew);
+$bearer = json_decode($body, true)['access_token'];
+check(request('/mcp', $rpc, $bearer, true)[0] === 401, 'Renewed token stays restricted to plugin');
+[, $body] = request($pluginPath, $list, $bearer, true);
+$tools = json_decode($body, true)['result']['tools'];
+check(array_column($tools, 'name') === ['list_mail_folders', 'list_messages', 'search_messages', 'read_message'], 'Only typed tools are exposed');
+foreach ($tools as $tool) {
+    check($tool['annotations'] === ['readOnlyHint' => true, 'destructiveHint' => false, 'openWorldHint' => false]
+        && $tool['securitySchemes'] === [['type' => 'oauth2', 'scopes' => ['mail.read']]]
+        && $tool['_meta']['securitySchemes'] === $tool['securitySchemes']
+        && $tool['inputSchema']['additionalProperties'] === false, $tool['name'] . ' annotations and schema');
+}
+$invoke = static function (string $name, array $arguments = []) use ($pluginPath, $bearer): array {
+    [, $body] = request($pluginPath, ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+        'params' => compact('name', 'arguments')], $bearer, true);
+    return json_decode($body, true);
+};
+check(($invoke('execute_script')['error']['code'] ?? null) === -32602, 'No script execution through plugin');
+foreach ([['list_messages', ['limit' => 51]], ['read_message', ['uid' => '1']], ['search_messages', ['query' => "a\nb"]],
+    ['list_mail_folders', ['script' => 'x']], ['read_message', []]] as [$tool, $args]) {
+    check(!empty($invoke($tool, $args)['result']['isError']), "Reject invalid $tool input");
+}
+$folders = $invoke('list_mail_folders')['result']['structuredContent']['folders'];
+check(in_array('INBOX', array_column($folders, 'name'), true), 'Plugin finds inbox');
+$recent = $invoke('list_messages', ['limit' => 2])['result']['structuredContent']['messages'];
+check(count($recent) === 2 && !isset($recent[0]['body_text']) && $recent[0]['subject'] === 'Delivery test' && $recent[1]['subject'] === 'MCPcube test', 'List is limited to headers');
+$matches = $invoke('search_messages', ['query' => 'ORBIT-741'])['result']['structuredContent']['messages'];
+check(count($matches) === 1 && $matches[0]['subject'] === 'ORBIT-741 delivery window' && str_contains($matches[0]['from'], 'Mira Novak'), 'Find one matching message');
+$message = $invoke('read_message', ['uid' => $matches[0]['uid']])['result']['structuredContent']['message'];
+check(str_contains($message['body_text'], 'Tuesday between 10:00 and 12:00') && str_contains($message['body_text'], 'loading bay by Monday') && $message['next_offset'] === null, 'Read selected message');
+$after = $invoke('search_messages', ['query' => 'ORBIT-741'])['result']['structuredContent']['messages'];
+check($matches === $after, 'Reading preserves message flags');
+check($invoke('search_messages', ['query' => 'QUARTZ-88941'])['result']['structuredContent']['messages'] === [], 'No matches returns an empty list');
+
+foreach (['send_message', 'empty_folder', 'create_contact'] as $name) {
+    check(($invoke($name)['error']['code'] ?? null) === -32602, "Plugin does not provide $name");
+}
