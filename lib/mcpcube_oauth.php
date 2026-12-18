@@ -7,9 +7,17 @@ final class mcpcube_oauth
     public const PRM_PATH = '/.well-known/oauth-protected-resource';
     public const AS_PATH = '/.well-known/oauth-authorization-server';
 
+    public const CHATGPT_CLIENT_ID = 'https://chatgpt.com/oauth/client.json';
+    public const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_redirect';
+
+    private static function issuer(): string
+    {
+        return rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
+    }
+
     public static function metadata(bool $resource = false): array
     {
-        $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
+        $base = self::issuer();
         if ($resource) {
             return [
                 'resource' => $base . '/mcp',
@@ -21,6 +29,8 @@ final class mcpcube_oauth
 
         return [
             'issuer' => $base,
+            'authorization_response_iss_parameter_supported' => true,
+            'client_id_metadata_document_supported' => true,
             'authorization_endpoint' => $base . '/oauth/authorize',
             'token_endpoint' => $base . '/oauth/token',
             'registration_endpoint' => $base . '/oauth/register',
@@ -52,7 +62,6 @@ final class mcpcube_oauth
             if (!is_string($uri) || !self::valid_redirect($uri)) self::json(['error' => 'invalid_redirect_uri'], 400);
         }
         $client = 'mcpcube_' . bin2hex(random_bytes(16));
-        $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
         $db = rcmail::get_instance()->get_dbh();
         $table = $db->table_name('mcpcube_oauth_clients', true);
         $result = $db->query("INSERT INTO {$table} (`client_id`, `client_name`, `redirect_uris`, `created`) VALUES (?, ?, ?, " . $db->now() . ')',
@@ -64,7 +73,7 @@ final class mcpcube_oauth
     public static function authorize(): void
     {
         if ($_SERVER['REQUEST_METHOD'] !== 'GET') self::json(['error' => 'invalid_request'], 405);
-        $base = rtrim((string) rcmail::get_instance()->config->get('mcpcube_public_url', ''), '/');
+        $base = self::issuer();
         $client = self::client((string) ($_GET['client_id'] ?? ''));
         $redirect = (string) ($_GET['redirect_uri'] ?? '');
         $state = (string) ($_GET['state'] ?? '');
@@ -75,19 +84,22 @@ final class mcpcube_oauth
         if (($_GET['response_type'] ?? '') !== 'code' || ($_GET['code_challenge_method'] ?? '') !== 'S256'
             || !preg_match('/^[A-Za-z0-9_-]{43}$/D', $challenge)
         ) {
-            self::redirect_error($redirect, $state, 'invalid_request');
+            self::redirect($redirect, $state, ['error' => 'invalid_request']);
+        }
+        if (isset($_GET['resource']) && $_GET['resource'] !== $base . '/mcp') {
+            self::redirect($redirect, $state, ['error' => 'invalid_target']);
         }
 
         $requested = preg_split('/\s+/', trim((string) ($_GET['scope'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $available = (array) rcmail::get_instance()->config->get('mcpcube_available_scopes', []);
         if ($requested === []) $requested = (array) rcmail::get_instance()->config->get('mcpcube_default_scopes', []);
-        if (array_diff($requested, $available) !== []) self::redirect_error($redirect, $state, 'invalid_scope');
+        if (array_diff($requested, $available) !== []) self::redirect($redirect, $state, ['error' => 'invalid_scope']);
 
         $db = rcmail::get_instance()->get_dbh();
         $table = $db->table_name('mcpcube_oauth_requests', true);
         $request = bin2hex(random_bytes(24));
         $db->query("INSERT INTO {$table} (`request_id`,`client_id`,`redirect_uri`,`state`,`code_challenge`,`scope`,`resource`,`created`,`expires`) VALUES (?, ?, ?, ?, ?, ?, ?, " . $db->now() . ', ?)',
-            $request, $client['id'], $redirect, $state, $challenge, implode(',', $requested), (string) ($_GET['resource'] ?? ($base . '/mcp')), gmdate('Y-m-d H:i:s', time() + 600));
+            $request, $client['id'], $redirect, $state, $challenge, implode(',', $requested), $base . '/mcp', gmdate('Y-m-d H:i:s', time() + 600));
         $devices = $db->table_name('mcpcube_device_codes', true);
         $device = mcpcube_crypto::random_hex(32);
         $userCode = mcpcube_crypto::random_user_code();
@@ -109,6 +121,9 @@ final class mcpcube_oauth
             self::refresh($input);
         }
         if ($grant === 'authorization_code') {
+            if (isset($input['resource']) && $input['resource'] !== self::issuer() . '/mcp') {
+                self::json(['error' => 'invalid_target'], 400);
+            }
             $code = (string) ($input['code'] ?? '');
             $verifier = $input['code_verifier'] ?? null;
             if (!is_string($verifier) || !preg_match('/^[A-Za-z0-9._~-]{43,128}$/D', $verifier)) {
@@ -217,6 +232,10 @@ final class mcpcube_oauth
 
     private static function client(string $id): array
     {
+        if ($id === self::CHATGPT_CLIENT_ID) {
+            return ['id' => $id, 'name' => 'ChatGPT', 'redirects' => [self::CHATGPT_REDIRECT]];
+        }
+
         $db = rcmail::get_instance()->get_dbh(); $table = $db->table_name('mcpcube_oauth_clients', true);
         $result = $db->query("SELECT * FROM {$table} WHERE `client_id` = ?", $id); $row = $db->fetch_assoc($result);
         if (!is_array($row)) self::json(['error' => 'unauthorized_client'], 400);
@@ -231,9 +250,13 @@ final class mcpcube_oauth
             && !empty($p['host']) && !isset($p['user']) && !isset($p['pass']) && !isset($p['fragment']);
     }
 
-    private static function redirect_error(string $redirect, string $state, string $error): never
+    public static function redirect(string $redirect, string $state, array $response): never
     {
-        if (!self::valid_redirect($redirect)) self::json(['error' => $error], 400);
-        header('Location: ' . $redirect . (str_contains($redirect, '?') ? '&' : '?') . http_build_query(['error' => $error, 'state' => $state])); exit;
+        if (!self::valid_redirect($redirect)) self::json(['error' => 'invalid_request'], 400);
+        $query = http_build_query(['iss' => self::issuer(), 'state' => $state] + $response);
+        header('Cache-Control: no-store');
+        header('Referrer-Policy: no-referrer');
+        header('Location: ' . $redirect . (str_contains($redirect, '?') ? '&' : '?') . $query);
+        exit;
     }
 }

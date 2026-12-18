@@ -60,7 +60,7 @@ async function test(browser) {
   await page.click('[aria-controls="mcp-chatgpt"]');
   const chat = page.locator('#mcp-chatgpt');
   assert.equal(await chat.locator('a').first().getAttribute('href'), 'https://chatgpt.com/plugins');
-  assert.match(await chat.innerText(), /Abeon Mail[\s\S]*OAuth[\s\S]*DCR/);
+  assert.match(await chat.innerText(), /Abeon Mail[\s\S]*OAuth[\s\S]*CIMD/);
   assert.doesNotMatch(await chat.innerText(), /codex mcp|\[mcpcube\./);
   await chat.locator('.mcp-copy').click();
   await chat.getByText('Skopiowano', {exact: true}).waitFor();
@@ -163,6 +163,7 @@ async function test(browser) {
   const callback = new URL(page.url());
   assert.equal(callback.origin + callback.pathname, redirect);
   assert.equal(callback.searchParams.get('state'), oauth.state);
+  assert.equal(callback.searchParams.get('iss'), 'https://mail.example.test');
   const exchange = await fetch(origin + '/oauth/token', {method: 'POST', body: new URLSearchParams({
     grant_type: 'authorization_code', client_id: oauth.client_id, redirect_uri: redirect,
     code: callback.searchParams.get('code'), code_verifier: verifier

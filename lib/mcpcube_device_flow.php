@@ -284,9 +284,7 @@ final class mcpcube_device_flow
             $requestResult = $db->query("SELECT * FROM {$oauthTable} WHERE `request_id` = ?", $row['oauth_request_id']);
             $request = $db->fetch_assoc($requestResult);
             if (is_array($request) && filter_var($request['redirect_uri'], FILTER_VALIDATE_URL)) {
-                $location = $request['redirect_uri'] . (str_contains($request['redirect_uri'], '?') ? '&' : '?') . http_build_query(['code' => $oauthCode, 'state' => $request['state']]);
-                header('Location: ' . $location);
-                exit;
+                mcpcube_oauth::redirect($request['redirect_uri'], $request['state'], ['code' => $oauthCode]);
             }
         }
 

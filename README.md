@@ -29,6 +29,16 @@ This fork adapts [MCPcube](https://github.com/imrasalghul/mcpcube) by [Ra's al G
 - MySQL/MariaDB, PostgreSQL, or SQLite
 - HTTPS for the Roundcube origin
 
+## ChatGPT on the web
+
+Choose **OAuth → Client ID Metadata Document (CIMD)** in the advanced settings. Start with `mail.read`. ChatGPT can use the stable callback because MCPcube identifies its issuer in every OAuth callback, including errors, as described in [OpenAI’s authentication guide](https://developers.openai.com/plugins/build/auth).
+
+The CIMD allowlist pins the public client ID and redirect URI from the official ChatGPT metadata document. Only this document is supported. The server never fetches a URL supplied in a login request. Other clients can still use dynamic registration. Before deploying, check the pinned values against the live document and review any changes before updating the allowlist.
+
+```sh
+curl -fsS --max-time 10 https://chatgpt.com/oauth/client.json | php tests/chatgpt_metadata.php
+```
+
 ## Sign-in and approval
 
 Roundcube handles the mailbox password and the second factor. A user who opens an authorization link while signed out returns to the consent screen after login. A signed-in user can approve access from a session already verified by `twofactor_gauthenticator`. The plugin's trusted-device policy still applies. Accounts without 2FA can use regular webmail.

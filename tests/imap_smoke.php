@@ -89,14 +89,40 @@ check($server['issuer'] === $base && $server['authorization_endpoint'] === $base
     && $server['token_endpoint'] === $base . '/oauth/token' && $server['registration_endpoint'] === $base . '/oauth/register'
     && $server['scopes_supported'] === $resource['scopes_supported'] && in_array('S256', $server['code_challenge_methods_supported'], true),
     'OAuth discovery with dynamic registration and PKCE');
+check(($server['client_id_metadata_document_supported'] ?? false) === true
+    && ($server['authorization_response_iss_parameter_supported'] ?? false) === true
+    && $server['token_endpoint_auth_methods_supported'] === ['none'], 'CIMD discovery with issuer identification');
 [$status, $response] = request('/oauth/register', ['redirect_uris' => [$callback], 'client_name' => 'Test agent'], null, true);
 check($status === 201, 'Client registration');
 $client = json_decode($response, true)['client_id'];
-$authorize = '/oauth/authorize?' . http_build_query([
+$authorization = [
     'response_type' => 'code', 'client_id' => $client, 'redirect_uri' => $callback,
     'code_challenge_method' => 'S256', 'state' => 'test-state', 'scope' => 'mail.read',
     'code_challenge' => rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '='),
-]);
+];
+$authorize = '/oauth/authorize?' . http_build_query($authorization);
+$chat = [
+    'client_id' => 'https://chatgpt.com/oauth/client.json',
+    'redirect_uri' => 'https://chatgpt.com/connector_platform_oauth_redirect',
+    'resource' => $base . '/mcp',
+];
+$chatRequest = fn(array $overrides = []) => request('/oauth/authorize?' . http_build_query($overrides + $chat + $authorization));
+foreach ([
+    ['client_id' => 'https://other.example.test/oauth/client.json'],
+    ['client_id' => $chat['client_id'] . '?extra=1'],
+    ['redirect_uri' => $chat['redirect_uri'] . '/'],
+    ['redirect_uri' => $callback],
+] as $override) {
+    [$status, , $redirect] = $chatRequest($override);
+    check($status === 400 && $redirect === '', 'Reject untrusted CIMD or redirect locally');
+}
+foreach (['code_challenge_method' => 'plain', 'scope' => 'other', 'resource' => $base . '/other'] as $key => $value) {
+    [$status, , $redirect] = $chatRequest([$key => $value]);
+    parse_str(parse_url($redirect, PHP_URL_QUERY) ?? '', $error);
+    check($status === 302 && str_starts_with($redirect, $chat['redirect_uri'] . '?')
+        && $error['iss'] === $base && $error['state'] === 'test-state' && isset($error['error']) && !isset($error['code']),
+        "ChatGPT rejects invalid $key with issuer and state");
+}
 [$status, , $redirect] = request($authorize . '&redirect_uri=https%3A%2F%2Fother.example.test');
 check($status === 400 && $redirect === '', 'Unregistered redirect rejected locally');
 [, , $location] = request($authorize);
@@ -128,7 +154,7 @@ request($pair, ['_months' => '12'] + $approve);
 check((int) $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 0, 'Login alone grants no access');
 [, , $result] = request('/?_task=settings&_action=plugin.mcpcube-pair', $approve);
 parse_str(parse_url($result, PHP_URL_QUERY) ?? '', $response);
-check(str_starts_with($result, $callback . '?') && ($response['state'] ?? '') === 'test-state' && isset($response['code']), 'Authorization code returned');
+check(str_starts_with($result, $callback . '?') && ($response['state'] ?? '') === 'test-state' && isset($response['code']) && $response['iss'] === $base, 'Authorization code and issuer returned');
 $grant = ['grant_type' => 'authorization_code', 'code' => $response['code'], 'redirect_uri' => $callback, 'client_id' => $client, 'code_verifier' => $verifier];
 check(request('/oauth/token', ['code_verifier' => str_repeat('a', 64)] + $grant)[0] === 400, 'Wrong PKCE verifier rejected');
 [$status, $response] = request('/oauth/token', $grant);
@@ -204,7 +230,7 @@ check($db->query("SELECT count(*) FROM mcpcube_device_codes WHERE status='denied
     && $db->query('SELECT count(*) FROM mcpcube_agents')->fetchColumn() === 1, 'Denied request has no token');
 [, $agents] = request('/?_task=settings&_action=plugin.mcpcube-agents');
 check(str_contains($agents, 'AI assistant access') && str_contains($agents, 'Read mail folders and messages')
-    && str_contains($agents, 'Open ChatGPT Plugins') && str_contains($agents, 'https://mail.example.test/mcp')
+    && str_contains($agents, 'CIMD') && str_contains($agents, 'Open ChatGPT Plugins') && str_contains($agents, 'https://mail.example.test/mcp')
     && !str_contains($agents, '[mcpcube.'), 'Localized English agent list after bearer request');
 [, , $back] = request('/?_task=settings&_action=plugin.mcpcube-agents-revoke', ['_id' => field($agents, '_id'), '_token' => field($agents, '_token')]);
 [, $revoked] = request(localPath($back));
@@ -258,6 +284,28 @@ $rotated = json_decode($response, true);
 check(request('/oauth/token', $refresh)[0] === 400, 'Replay of rotated refresh token rejected');
 check(request('/mcp', $rpc, $rotated['access_token'], true)[0] === 401, 'Replay revokes current access');
 check(request('/oauth/token', ['refresh_token' => $rotated['refresh_token']] + $refresh)[0] === 400, 'Replay revokes rotation chain');
+
+$registrations = $db->query('SELECT count(*) FROM mcpcube_oauth_clients')->fetchColumn();
+[, , $chatLink] = $chatRequest();
+[, $chatConsent] = request(localPath($chatLink));
+check(str_contains($chatConsent, 'ChatGPT') && $registrations === $db->query('SELECT count(*) FROM mcpcube_oauth_clients')->fetchColumn(),
+    'ChatGPT reaches consent without dynamic registration');
+[, , $redirect] = request('/?_task=settings&_action=plugin.mcpcube-pair', [
+    '_months' => '1', '_token' => field($chatConsent, '_token'), '_decision' => 'approve', '_user_code' => field($chatConsent, '_user_code'),
+]);
+parse_str(parse_url($redirect, PHP_URL_QUERY) ?? '', $params);
+check(str_starts_with($redirect, $chat['redirect_uri'] . '?') && $params['iss'] === $base
+    && $params['state'] === 'test-state' && isset($params['code']), 'ChatGPT callback includes code, state and issuer');
+$exchange = $chat + ['code' => $params['code']] + $grant;
+foreach (['client_id' => $client, 'resource' => $base . '/other', 'redirect_uri' => $callback, 'code_verifier' => str_repeat('b', 64)] as $key => $value) {
+    check(request('/oauth/token', [$key => $value] + $exchange)[0] === 400, "ChatGPT code bound to $key");
+}
+[$status, $response] = request('/oauth/token', $exchange);
+$chatTokens = json_decode($response, true);
+check($status === 200 && $chatTokens['scope'] === 'mail.read' && request('/mcp', $rpc, $chatTokens['access_token'], true)[0] === 200,
+    'ChatGPT public client exchanges code and uses MCP');
+check(request('/oauth/token', ['grant_type' => 'refresh_token', 'refresh_token' => $chatTokens['refresh_token']] + $chat)[0] === 200,
+    'ChatGPT can renew its own read-only grant');
 
 touch('/tmp/short-token-test');
 [, , $shortLink] = request($authorize);
